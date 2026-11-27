@@ -236,146 +236,239 @@ The staff must exist before you write to it (create staves via the
 
 ## Recipe: generate/update Cantai vocal staves (with optional anglification)
 
-Goal: for every sung staff (soloist or choir voice), create a hidden copy
-staff on top of the score that Cantai can sing, optionally with the lyrics
-rewritten into Cantai-friendly English ("anglified"). No `run_qml` needed -
-everything below is plain `processSequence` actions. Terminology: a
-"system" in the instrument sense = a staff/part; the copies are new staves
-placed at the top of the score (the top of the first ackolad), in the same
-order as the originals.
+This workflow uses ordinary `processSequence` actions; `run_qml` is not
+required. Use native whole-staff copy and then filter the copy with
+`extractVoice`. This preserves MuseScore's anchored ties, tuplets and
+lyric properties rather than trying to reconstruct them from MIDI pitches.
 
-### Step 1 - identify the sung staves
+### 1. Inspect and plan before inserting
 
-Read `getScoreMetadata` (per staff: `partName`, `instrument`) and
-`getMixerInfo` (per part: `partName`, `instrumentId`, staff range). The
-mixer track name itself is read-only in the plugin API, so classify by
-part/instrument name. Typical patterns (case-insensitive, Swedish and
-English):
+Read `getScoreMetadata`, `getMixerInfo`, `getVoices {perMeasure: true}`,
+`getScore` and `getLyrics`. Classify sung staves from names and instrument
+channels, including combined `Women` / `S A` and `Men` / `T B` staves.
+Ask which staves are sung if the evidence is ambiguous. Do not duplicate
+an organ or piano accompaniment as a vocal part.
 
-| Voice | Matches |
-|---|---|
-| soprano | `sopran`, `soprano` |
-| mezzo | `mezzo` |
-| alto | `alt`, `alto` (careful: not "altar") |
-| countertenor | `countertenor`, `counter-tenor` |
-| tenor | `tenor` |
-| baritone | `baryton`, `bariton`, `baritone` |
-| bass | `bas`, `bass` |
+Plan one target for each actual singer, including chord divisi. In
+`Advent` (Otto Olsson, 68 measures, scoreEnd 195840), the two choir staves
+each contain voices 0 and 1 and all four voices have two-note divisi.
+The targets, top to bottom, are S1, S2, A1, A2, T1, T2, B1, B2. Use
+`soprano`, `alto`, `tenor`, `bass` instrument templates (two each), not
+the combined `women` and `men` templates with multiple playback channels.
+`notes` are ordered low to high: choose `chordNote: 1` for the upper
+singer, `0` for the lower. Check this order against the actual pitches.
 
-If a name matches nothing (or matches ambiguously, e.g. a piano part named
-"Alt"), **ask the user** which staves are sung before creating copies.
+`hasContent` counts rests too. An absent secondary voice does not by
+itself mean unison singing: check the notation and musical intent.
+`extractVoice` handles a single note in its selected voice as unison:
+both divisi targets retain it. It does not infer a different source voice
+when the selected voice is empty. Resolve such passages explicitly.
 
-### Step 2 - one hidden copy staff per source voice, on top, original order
+For an update, identify existing copies first; do not blindly insert
+another set. Replacing a source range must include all desired measures.
 
-For each sung original staff `s` (top to bottom), for each voice `v` that
-actually has content (`getVoices {staff: s, perMeasure: true}` -> `hasContent`):
+### 2. Insert, copy, normalize and extract each target
 
-```json
-{"action": "insertStaff", "params": {"instrumentId": "<same as original>", "position": 0}}
-```
+Insert targets in planned order at positions `0, 1, 2, ...`. Repeated
+insertion at position 0 reverses the order. After **each** insertion,
+re-read metadata and update source indices; insertion shifts originals.
 
-Insert at `position: 0` in the same order as the originals so the copies
-end up on top in original order (or insert all at the end and reorder once
-with `moveStaves`). Then copy exactly that voice into the new staff:
+For each newly inserted destination `d` and its source `s`:
 
 ```json
-{"action": "copyRange", "params": {"srcStaff": s, "dstStaff": d, "voice": v, "startTick": 0, "endTick": <scoreEnd>}}
+{"action":"insertStaff","params":{"instrumentId":"soprano","position":0}}
+{"action":"getScoreMetadata","params":{}}
+{"action":"copyRange","params":{"srcStaff":1,"dstStaff":0,"startTick":0,"endTick":195840}}
+{"action":"copyKeySignatures","params":{"srcStaff":1,"dstStaff":0}}
 ```
 
-(`copyRange` with `voice` copies only that voice, lyrics included; without
-`voice` it pastes the whole staff via native copy/paste.) Finally hide the
-copy: `{"action": "setStaffVisible", "params": {"staff": d, "visible": false}}`.
+The example indices are only for the first target in `Advent`. Use the
+current indices for later targets. **Omit `voice` from `copyRange`** to
+use native copy/paste; this copies all source voices and preserves ties.
+Run this action at top level, outside `run_qml`.
 
-**Voice mapping:** the voice index is preserved - source voice 2 lands in
-voice 2 of the target, exactly like a GUI paste.
+Copy the key signatures explicitly with `copyKeySignatures` after native
+copy/paste. Instrument templates can start in C major, and native range
+copy does not reliably transfer the source's key-signature timeline.
+Matching MIDI pitches alone misses this engraving error: F-sharps then
+appear as individual accidentals instead of belonging to the key.
+`copyKeySignatures` copies ordinary key changes, preserves pitches and
+spelling, and verifies the effective key at measure starts and change
+ticks. Generated system headers are layout artifacts and must not be
+mistaken for explicit key-change events. Verify each target's effective
+keys, including subsequent changes, rather than only the score-level
+metadata (which reports staff 0).
 
-**Normalize + cleanup (do this per copy staff before anglifying).** The
-first voice is index **0** in this API (MuseScore's GUI calls it "voice 1").
-After `copyRange {voice: v}` the copy staff carries its content in voice
-`v`; normalize it into voice 0 and remove the leftover rests that the swap
-pushes into the other voice:
+If the wanted source voice is not 0, normalize the copied staff:
 
 ```json
-{"action": "swapVoices", "params": {"voice1": 0, "voice2": v, "startStaff": d, "endStaff": d+1, "startTick": 0, "endTick": <scoreEnd>}}
-{"action": "clearVoice", "params": {"staff": d, "voice": v}}
+{"action":"swapVoices","params":{"voice1":0,"voice2":1,"startStaff":0,"endStaff":1,"startTick":0,"endTick":195840}}
 ```
 
-(`swapVoices` needs whole-measure range boundaries; 0..scoreEnd is fine.
-`clearVoice` only deletes rests - if the voice still has pitched content it
-refuses with an error, which is your signal that the copy went wrong. Run
-`clearVoice` for every voice 1-3 of the copy staff if unsure.)
-
-**Choir divisi rules (implicit voices and chords).** Two common cases in
-vocal scores, both handled at the recipe level:
-
-1. *Implicit doubling:* if a staff is known to be divisi (e.g. "Bas 1" +
-   "Bas 2" sung from one system) but a voice has no explicitly notated
-   notes/rests, voice 1 sounds for it too. Rule: for a target slot whose
-   voice `v` has no explicit content, copy **voice 0** into it instead:
-   `copyRange {srcStaff: s, dstStaff: d, voice: 0, ...}`.
-2. *Chords in one voice:* a chord written in voice 1 implies several
-   singers on that staff. Detect the largest chord (via `getScore`,
-   `elements[].notes.length > 1`) and split it across that many target
-   staves with `chordNote` (0-based note index; lyrics go to the first):
-   `copyRange {srcStaff: s, dstStaff: d, voice: v, chordNote: k, ...}` -
-   each target staff then carries exactly one note per chord, i.e. one
-   singer per staff, which is what you want when exporting per-staff
-   practice audio.
-
-Note: MuseScore auto-mutes a staff when you hide it - see step 4 for the
-mute fix-up order.
-
-### Step 3 - anglify the lyrics (optional, language-dependent)
-
-Only on the hidden copies. **Ask the user which language the original
-lyrics are in** (and whether to anglify at all) - the rules are
-language-specific; earlier experiments used separate plugins for Swedish
-(`CantaiSvengelska.qml`) and German (`CantaiTyska.qml`). Then apply ordered
-rules with `transformLyrics`:
+Then retain only the selected note of voice 0 and remove pitched content
+from the other voices on the copy:
 
 ```json
-{"action": "transformLyrics", "params": {"staff": d, "rules": [["sj","sh"],["tj","ch"],["å","aw"],["ä","eh"],["ö","uh"],["i","ee"],["u","oo"],["y","ew"],["a","ah"],["e","eh"],["lj","y"],["j","y"]]}}
+{"action":"extractVoice","params":{"staff":0,"chordNote":1}}
+{"action":"clearVoice","params":{"staff":0,"voice":1}}
+{"action":"clearVoice","params":{"staff":0,"voice":2}}
+{"action":"clearVoice","params":{"staff":0,"voice":3}}
+{"action":"getVoices","params":{"staff":0}}
 ```
 
-Rules apply in order as case-sensitive substring replacements. For
-whole-syllable fixes (e.g. hard g in Swedish "fågel"/"flyger" -> "faw-gehl"/
-"flew-gehr"), use `wholeSyllable: true` with exact tokens:
-`{"rules": [["yehl","gehl"],["yehr","gehr"]], "wholeSyllable": true}` - this
-preserves the first letter's case and never touches longer words like
-"gärna". Verify with `getLyrics {staff: d}`; the originals must stay
-untouched.
+The cleanup is required: native deletion of secondary-voice chords can
+leave replacement rests after `extractVoice` commits. Its musical snapshot
+normalizes rests and implicit silence, so that check alone does not prove
+an empty secondary voice. `clearVoice` safely refuses any remaining pitched
+content. Verify that voices 1-3 all have `elementCount: 0` / `hasContent:
+false` before proceeding. Keep voice 0's ordinary musical rests.
 
-### Step 4 - playback: mute originals, unmute copies, Cantai-Ottetto sounds
+`extractVoice` retains a single note even with `chordNote: 1`, so both
+divisi singers sing unison passages. It preserves lyrics on both targets
+and verifies pitches, spelling, durations, ties and lyrics. It never
+creates ties with `newElement`. Only call it on the designated copies:
+it deliberately removes notes in other voices from that staff. An invalid chord
+index in a multi-note chord is an error and rolls back the action.
 
-Order matters because hiding auto-mutes:
+### 3. Supply shared lyrics and verify independent passages
+
+Combined choir scores often print common lyrics only once. In `Advent`,
+soprano has 146 lyric entries and the other voices have only 7 each,
+covering the imitative passage in measures 31-36. After extraction, copy
+shared lyrics from the original soprano voice into each target:
 
 ```json
-{"action": "setStaffMute", "params": {"staff": <original>, "mute": true}}
-{"action": "setStaffMute", "params": {"staff": <copy>, "mute": false}}
+{"action":"copyLyrics","params":{"srcStaff":8,"srcVoice":0,"dstStaff":2,"dstVoice":0}}
 ```
 
-(`setStaffMute` is not undoable - restore by writing the flag back; check
-with `getMixerInfo`.)
+Those example indices assume all eight copies have already been inserted.
+If processing targets as they are inserted, re-resolve the source index.
+Existing destination verses and their melisma spans are protected.
+`copyLyrics` copies only onto chords at the exact source tick; it returns
+`unmatched` syllables for missing chord positions and `protectedLyrics`
+for syllables skipped inside an existing melisma. Inspect these reports
+alongside `getLyrics` and the notes. Neither a missing chord nor a
+protected melisma is automatically an error: rests and imitative entries
+may intentionally differ. Never shift syllables to the next note blindly.
+For more complex underlay, resolve the mapping before declaring success.
 
-The Cantai-Ottetto **sound presets cannot be set through the live bridge**
-(the mixer `soundId` is not exposed by the plugin API). Do it offline:
-save the score, fully quit MuseScore, then
-`musescore-mcp set-mixer-sound SCORE.mscz --list` to see part ids (the new
-copies appear as extra soprano/alto/... parts) and
-`musescore-mcp set-mixer-sound SCORE.mscz --set <copyPartId>=sopranos ...`
-(altos/tenors/basses per voice class; remove `resourceMeta` from the
-original parts to reset them to the standard voice). Backups (`.bak`) are
-written next to the score.
+Optional anglification is language-dependent. Ask whether to anglify and
+which language to use unless already established. Apply `transformLyrics`
+only to the copies, then verify with `getLyrics`. Ordered substring rules
+can also transform text introduced by earlier rules, so test the actual
+output; do not treat a sample rule list as validated pronunciation.
+Preserve the original lyrics.
 
-### Pitfalls
+### 4. Hide and set playback flags
 
-- One score per plugin session; save, quit MuseScore, reopen before
-  switching target score.
-- Each action is its own undo step (`undo` reverts one); `setStaffMute` and
-  mixer channel properties are not undoable.
-- `copyRange` without `voice` must run at top level (not inside `run_qml`).
-- Inserting staves shifts staff indices - re-read `getScoreMetadata` after
-  each structural change and track the mapping original -> copy.
+After verifying each copy:
+
+```json
+{"action":"setStaffVisible","params":{"staff":0,"visible":false}}
+{"action":"setStaffMute","params":{"staff":0,"mute":false}}
+```
+
+Hiding can auto-mute a staff, so unmute **after** hiding. Once all copies
+are verified, mute the original choir staves with `setStaffMute`, leaving
+the accompaniment enabled. Read `getMixerInfo` and metadata back to
+verify visibility and playback flags. Playback flags are not undoable:
+retain their original values for explicit restoration.
+
+### 5. Name copy parts offline, numbering only duplicates
+
+Count the selected copy parts by voice class in their planned top-to-bottom
+order. A single copy is `Sopran`, `Alt`, `Tenor` or `Bas`; two or more are
+`Sopran 1`, `Sopran 2`, etc. Apply the same rule to every section and to
+abbreviations (`S. 1`, `S. 2`, `A. 1`, etc.). Number by intended musical
+order, not the order in which IDs were passed on the command line.
+
+MuseScore 4.7's Part/Instrument name properties are read-only in the live
+plugin API. Save the score and close it before doing this offline step,
+which needs no `run_qml`:
+
+```sh
+musescore-mcp set-mixer-sound SCORE.mscz --list
+musescore-mcp name-choir-parts SCORE.mscz --parts COPY_ID_1 COPY_ID_2 --dry-run
+musescore-mcp name-choir-parts SCORE.mscz --parts COPY_ID_1 COPY_ID_2
+```
+
+Use the actual IDs of **only the copies**; originals and accompaniment are
+excluded even when they share an instrument class. This command supports
+standard soprano/alto/tenor/bass templates. It changes part/track names,
+long instrument names and abbreviations together, preserving all other
+XML and archive entries, including sound assignments. It creates a separate
+`.names-TIMESTAMP.bak` backup. Reopen and verify names in both score and
+mixer. `Advent` was verified with `Sopran 1–2`, `Alt 1–2`, `Tenor 1–2`,
+`Bas 1–2`; a full score comparison found no musical differences.
+
+Avoid automating the transient Layout-panel naming popup with app-wide
+keyboard shortcuts: focus can move into the score and interpret the text
+as notation commands. In this session those attempts were undone and
+musical contents verified before using the offline route. Hiding staves
+also auto-muted mixer tracks; those mixer changes survived undo and were
+restored separately. Verify both staff playback flags and saved mixer
+solo/mute state after recovering from any such UI mistake.
+
+### 6. Assign Cantai sounds offline
+
+Cantai-Ottetto sound presets are not exposed by the live plugin API.
+Save the prepared score, fully quit MuseScore, then run:
+
+```sh
+musescore-mcp set-mixer-sound SCORE.mscz --list
+musescore-mcp set-mixer-sound SCORE.mscz --set COPY_PART_ID=sopranos
+```
+
+Assign altos/tenors/basses to the matching copy parts. Use the actual part
+IDs from `--list`; repeated instrument templates create distinct parts.
+Do not change the organ. The CLI writes a `.bak` backup. Reopen and
+confirm the sound audibly; the historical soprano UID remains unverified.
+This offline CLI stage also requires no `run_qml`.
+
+### Verification and operational limits
+
+- Native action dispatch passed on `Advent` (2026-11-27): all eight
+  hidden targets were created using only ordinary MCP actions, without
+  `run_qml`. Native copy, voice exchange, extraction, shared lyrics,
+  hiding and playback flags all passed their read-back checks. The source
+  notes and lyrics were unchanged; originals were muted and organ playback
+  remained enabled. The eight targets had 161/161/149/149/155/155/154/154
+  pitched events and 146/146/141/141/141/141/141/141 lyric entries.
+  Unmatched syllables were confined to the independently notated imitative
+  passage (measures 31-36); own lyrics and melismas were preserved.
+  Cantai sound assignment and audible playback are a separate offline
+  stage, not established by these notation/playback-flag checks.
+- The running MCP server still had its older top-level action schema;
+  the new actions were sent through the documented nested `processSequence`
+  action, whose entries are dispatched by the updated plugin. Refreshing
+  the server connection makes them discoverable as top-level entries too.
+- A subsequent native inspection found replacement rests in voice 1 of
+  every target (163/163/175/175/168/168/169/169 rests). Ordinary `clearVoice`
+  removed them all. A full before/after score comparison confirmed that
+  only these secondary-voice rests changed, with lyrics unchanged and
+  voices 1-3 empty on all eight targets. Cleanup is therefore an explicit
+  required step above, not implied by `extractVoice`'s musical verification.
+- The eight `Advent` copies initially retained C major from their
+  instrument templates while the originals used one sharp. A live
+  `copyKeySignatures` prototype corrected all eight in one undoable run;
+  all 168 key-signature symbols (including generated system headers)
+  then matched, and score comparison found only the effective key changed.
+  Notes, spelling, rhythms, ties and lyrics were preserved. The ordinary
+  action is implemented and tested through MCP with eval disabled;
+  native dispatch of that newly installed action still requires a plugin
+  reload. The recipe now requires it explicitly after native copy.
+- The plugin regression models advancing `Cursor.addNote` and the native
+  `Lyrics.lyricTicks` property. Earlier tests incorrectly kept the cursor
+  at the inserted note and used a nonexistent `Lyrics.ticks` property.
+- Do not enumerate native QObject wrappers with `Object.keys`: a read-only
+  probe doing this on Score/Cursor terminated MuseScore in this session.
+  Read specific documented properties instead.
+- Re-read the score after failures. Each editing action is a separate
+  undo step; a sequence does not roll back earlier successful actions.
+- Fully restart MuseScore after changing installed QML. Refresh the MCP
+  server connection after adding action schemas so clients discover them.
+- Keep one score per plugin session; save, quit and reopen before changing
+  the target score.
 
 ## Verification status
 

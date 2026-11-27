@@ -8,6 +8,7 @@ Subcommands:
   doctor            check the installation (python, deps, tools, plugin
                     version, live WebSocket probe)
   set-mixer-sound   offline .mscz mixer-sound surgery (run with MuseScore closed)
+  name-choir-parts   name selected SATB copies offline, numbering only duplicates
   docs              print a bundled document (cookbook, actions, install-prompt)
 """
 
@@ -19,7 +20,7 @@ import sys
 
 import websockets
 
-from . import __version__, assets, set_mixer_sound
+from . import __version__, assets, set_mixer_sound, name_choir_parts
 from .installation import plugin_dirs
 
 PLUGIN_FILENAME = "musescore-mcp-plugin.qml"
@@ -225,6 +226,9 @@ def build_parser():
                        formatter_class=argparse.RawDescriptionHelpFormatter)
     set_mixer_sound.add_arguments(p)
     p.set_defaults(func=cmd_set_mixer_sound)
+
+    p = sub.add_parser("name-choir-parts", help="name selected SATB copy parts in a closed .mscz")
+    name_choir_parts.add_arguments(p)
 
     p = sub.add_parser("docs", help="print a bundled document")
     p.add_argument("doc", nargs="?", default="cookbook",

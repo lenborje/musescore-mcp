@@ -486,6 +486,40 @@ class copyRangeAction(TypedDict):
     params: copyRangeParams
 
 
+class extractVoiceParams(TypedDict):
+    staff: int
+    chordNote: NotRequired[int]
+    startTick: NotRequired[int]
+    endTick: NotRequired[int]
+
+
+class extractVoiceAction(TypedDict):
+    action: Literal["extractVoice"]
+    params: extractVoiceParams
+
+
+class copyLyricsParams(TypedDict):
+    srcStaff: int
+    dstStaff: int
+    srcVoice: NotRequired[int]
+    dstVoice: NotRequired[int]
+
+
+class copyLyricsAction(TypedDict):
+    action: Literal["copyLyrics"]
+    params: copyLyricsParams
+
+
+class copyKeySignaturesParams(TypedDict):
+    srcStaff: int
+    dstStaff: int
+
+
+class copyKeySignaturesAction(TypedDict):
+    action: Literal["copyKeySignatures"]
+    params: copyKeySignaturesParams
+
+
 class lyricRangeParams(TypedDict):
     staff: NotRequired[int]
     startStaff: NotRequired[int]
@@ -607,7 +641,7 @@ ActionSequence = List[
     | setStaffVisibleAction | copyRangeAction | getLyricsAction | setLyricAction
     | transformLyricsAction | getLayoutBreaksAction | setLayoutBreakAction
     | getInstrumentChangesAction | setInstrumentChangeAction | clearVoiceAction
-    | nestedSequenceAction]
+    | extractVoiceAction | copyLyricsAction | copyKeySignaturesAction | nestedSequenceAction]
 
 
 class MuseScoreMCP:

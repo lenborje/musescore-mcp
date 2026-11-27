@@ -265,7 +265,7 @@ MuseScore {
             "setVoicePlayback", "setStaffMute", "setInstrumentSound", "addInstrument", "undo", "ping",
             "insertStaff", "moveStaves", "setStaffVisible", "copyRange",
             "getLyrics", "setLyric", "transformLyrics", "getLayoutBreaks", "setLayoutBreak",
-            "getInstrumentChanges", "setInstrumentChange", "clearVoice"];
+            "getInstrumentChanges", "setInstrumentChange", "clearVoice", "extractVoice", "copyLyrics", "copyKeySignatures"];
         if (root.sequenceDepth >= 32) return {error: "Nested sequence depth exceeds 32"};
         root.sequenceDepth++;
         try {
@@ -346,6 +346,9 @@ MuseScore {
             moveStaves: moveStaves,
             setStaffVisible: setStaffVisible,
             copyRange: copyRange,
+            extractVoice: extractVoice,
+            copyLyrics: copyLyrics,
+            copyKeySignatures: copyKeySignatures,
             getLyrics: getLyrics,
             setLyric: setLyric,
             transformLyrics: transformLyrics,
@@ -863,7 +866,9 @@ MuseScore {
                         var lyrics = [];
                         if (chordNote === undefined || chordNote === null || chordNote === 0)
                             for (var li = 0; el.lyrics && li < el.lyrics.length; li++)
-                                lyrics.push({text: el.lyrics[li].text, verse: el.lyrics[li].verse});
+                                lyrics.push({text: el.lyrics[li].text, verse: el.lyrics[li].verse,
+                                    syllabic: el.lyrics[li].syllabic,
+                                    lyricTicks: el.lyrics[li].lyricTicks ? el.lyrics[li].lyricTicks.ticks : undefined});
                         events.push({name: "Chord", startTick: start, durationTicks: end - start,
                             notes: pitches, lyrics: lyrics});
                     }
@@ -1928,13 +1933,29 @@ MuseScore {
                                     // chord note (one singer per staff).
                                     var picks = chordNote === null ? el.notes
                                         : (el.notes.length > chordNote ? [el.notes[chordNote]] : []);
-                                    for (var n = 0; n < picks.length; n++)
+                                    if (picks.length === 0) wc.addRest();
+                                    for (var n = 0; n < picks.length; n++) {
+                                        // Native addNote advances to the next segment.
+                                        // Rewind for every chord note and attached lyric.
+                                        wc = createCursor({startStaff: dstStaff, voice: voice, startTick: rc.tick});
+                                        wc.setDuration(ticks, 1920);
                                         wc.addNote(picks[n].pitch, n > 0);
+                                        wc = createCursor({startStaff: dstStaff, voice: voice, startTick: rc.tick});
+                                        // MIDI pitch alone loses enharmonic spelling.
+                                        var added = wc.element.notes;
+                                        for (var an = 0; an < added.length; an++)
+                                            if (added[an].pitch === picks[n].pitch)
+                                                added[an].tpc = picks[n].tpc;
+                                    }
                                     if (el.lyrics && (chordNote === null || chordNote === 0)) {
                                         for (var li = 0; li < el.lyrics.length; li++) {
                                             var l = newElement(Element.LYRICS);
-                                            l.text = el.lyrics[li].plainText !== undefined
-                                                ? el.lyrics[li].plainText : el.lyrics[li].text;
+                                            l.text = el.lyrics[li].text;
+                                            l.verse = el.lyrics[li].verse;
+                                            if (el.lyrics[li].syllabic !== undefined)
+                                                l.syllabic = el.lyrics[li].syllabic;
+                                            if (el.lyrics[li].lyricTicks)
+                                                l.lyricTicks = el.lyrics[li].lyricTicks;
                                             wc.add(l);
                                         }
                                     }
@@ -1944,8 +1965,16 @@ MuseScore {
                         if (!rc.next()) break;
                     }
                     var afterVoice = voiceRangeSnapshot(dstStaff, voice, start, end);
-                    if (JSON.stringify(afterVoice) !== JSON.stringify(expectedVoice))
-                        throw new Error("Voice copy could not be verified against the source");
+                    if (JSON.stringify(afterVoice) !== JSON.stringify(expectedVoice)) {
+                        var mismatch = 0;
+                        while (mismatch < Math.min(afterVoice.length, expectedVoice.length)
+                                && JSON.stringify(afterVoice[mismatch]) === JSON.stringify(expectedVoice[mismatch]))
+                            mismatch++;
+                        throw new Error("Voice copy could not be verified against the source at event "
+                            + mismatch + "; expected " + JSON.stringify(expectedVoice[mismatch])
+                            + "; actual " + JSON.stringify(afterVoice[mismatch])
+                            + ". Edit rolled back. For tied notes use whole-staff native copy; single-voice copy does not recreate ties.");
+                    }
                 });
                 return {success: true, srcStaff: staff, dstStaff: dstStaff, voice: voice,
                     chordNote: chordNote, startTick: start, endTick: end, mode: "voice"};
@@ -2036,6 +2065,198 @@ MuseScore {
         } catch (e) { return {error: e.toString()}; }
     }
 
+    // Filter a native whole-staff copy after the wanted voice has been
+    // exchanged into voice 0. Retain native note/tie/tuplet objects.
+    function extractVoice(params) {
+        if (!curScore) return {error: "No score open"};
+        try {
+            params = params || {};
+            var staff = integer(params.staff, "staff", 0, curScore.nstaves - 1);
+            var pick = params.chordNote === undefined ? 0 : integer(params.chordNote, "chordNote", 0, 127);
+            var start = params.startTick === undefined ? 0 : integer(params.startTick, "startTick", 0, scoreEndTick() - 1);
+            var end = params.endTick === undefined ? scoreEndTick() : integer(params.endTick, "endTick", start + 1, scoreEndTick());
+            var expected = voiceRangeSnapshot(staff, 0, start, end);
+            for (var i = 0; i < expected.length; i++) {
+                var ev = expected[i];
+                if (ev.name === "Chord") {
+                    if (ev.notes.length > 1 && pick >= ev.notes.length)
+                        throw new Error("chordNote exceeds chord size at tick " + ev.startTick);
+                    ev.notes = [ev.notes.length === 1 ? ev.notes[0] : ev.notes[pick]];
+                }
+            }
+            var removedNotes = 0, removedElements = 0;
+            withCommand(function() {
+                for (var voice = 0; voice < 4; voice++) {
+                    var c = readCursor(staff, voice), positions = [];
+                    for (var walk = 0; c.segment && c.tick < end && walk < 100000; walk++) {
+                        if (c.tick >= start && c.element && (c.element.name === "Chord" || c.element.name === "Rest"))
+                            positions.push(c.tick);
+                        if (!c.next()) break;
+                    }
+                    for (var p = positions.length - 1; p >= 0; p--) {
+                        var at = createCursor({startStaff: staff, voice: voice, startTick: positions[p]});
+                        var el = at.element;
+                        if (voice > 0) {
+                            removeElement(el);
+                            removedElements++;
+                        } else if (el.name === "Chord" && el.notes.length > 1) {
+                            var keep = el.notes[pick].pitch;
+                            for (var n = el.notes.length - 1; n >= 0; n--) {
+                                // Re-read after each deletion; never reuse a removed wrapper.
+                                at = createCursor({startStaff: staff, voice: 0, startTick: positions[p]});
+                                if (at.element.notes[n].pitch !== keep) {
+                                    removeElement(at.element.notes[n]);
+                                    removedNotes++;
+                                }
+                            }
+                        }
+                    }
+                }
+                if (JSON.stringify(voiceRangeSnapshot(staff, 0, start, end)) !== JSON.stringify(expected))
+                    throw new Error("Extracted voice differs from the expected pitches, ties, rhythm or lyrics");
+                for (var v = 1; v < 4; v++) {
+                    var other = voiceRangeSnapshot(staff, v, start, end);
+                    for (var j = 0; j < other.length; j++)
+                        if (other[j].name !== "Rest") throw new Error("Another voice still has notes");
+                }
+            });
+            return {success: true, staff: staff, voice: 0, chordNote: pick,
+                unison: true, removedNotes: removedNotes, removedElements: removedElements};
+        } catch (e) { return {error: e.toString()}; }
+    }
+
+    // Copy ordinary key signatures, independently of notes and transposition.
+    // Generated system headers are layout artifacts, not key-change events.
+    function copyKeySignatures(params) {
+        if (!curScore) return {error: "No score open"};
+        try {
+            params = params || {};
+            var src = integer(params.srcStaff, "srcStaff", 0, curScore.nstaves - 1);
+            var dst = integer(params.dstStaff, "dstStaff", 0, curScore.nstaves - 1);
+            if (src === dst) throw new Error("Source and destination must differ");
+            var events = [], removals = [], before = [];
+            for (var v = 0; v < 4; v++) before.push(voiceRangeSnapshot(dst, v, 0, scoreEndTick()));
+            var initial = readCursor(src, 0).keySignature;
+            integer(initial, "source initial key", -7, 7);
+            for (var seg = curScore.firstSegment(), walk = 0; seg && walk < 100000; seg = seg.next, walk++) {
+                var source = seg.elementAt(src * 4), target = seg.elementAt(dst * 4);
+                if (source && source.type === Element.KEYSIG && !source.generated) {
+                    integer(source.actualKey, "source key", -7, 7);
+                    events.push({tick: seg.tick, key: source.actualKey});
+                }
+                if (target && target.type === Element.KEYSIG && (!target.generated || seg.tick === 0))
+                    removals.push(seg.tick);
+            }
+            if (!events.length || events[0].tick !== 0) events.unshift({tick: 0, key: initial});
+            var measures = measureTable();
+            // Validate exact target positions before deleting anything.
+            for (var i = 0; i < events.length; i++)
+                createCursor({startStaff: dst, voice: 0, startTick: events[i].tick});
+            withCommand(function() {
+                for (var r = 0; r < removals.length; r++) {
+                    for (var s = curScore.firstSegment(), scan = 0; s && scan < 100000; s = s.next, scan++) {
+                        if (s.tick > removals[r]) break;
+                        if (s.tick !== removals[r]) continue;
+                        var old = s.elementAt(dst * 4);
+                        if (old && old.type === Element.KEYSIG) { removeElement(old); break; }
+                    }
+                }
+                for (var j = 0; j < events.length; j++) {
+                    var key = newElement(Element.KEYSIG);
+                    key.actualKey = events[j].key;
+                    createCursor({startStaff: dst, voice: 0, startTick: events[j].tick}).add(key);
+                }
+                var checks = measures.map(function(m) { return m.startTick; });
+                for (var e = 0; e < events.length; e++) checks.push(events[e].tick);
+                for (var k = 0; k < checks.length; k++) {
+                    var from = createCursor({startStaff: src, voice: 0, startTick: checks[k]});
+                    var to = createCursor({startStaff: dst, voice: 0, startTick: checks[k]});
+                    if (from.keySignature !== to.keySignature)
+                        throw new Error("Key signature mismatch at tick " + checks[k]);
+                }
+                for (var voice = 0; voice < 4; voice++)
+                    if (JSON.stringify(before[voice]) !== JSON.stringify(voiceRangeSnapshot(dst, voice, 0, scoreEndTick())))
+                        throw new Error("Key copy changed notes, spelling, rhythm, ties or lyrics");
+            });
+            return {success: true, srcStaff: src, dstStaff: dst, keySignatures: events};
+        } catch (e) { return {error: e.toString()}; }
+    }
+
+    // Copy shared syllables at exact chord positions, preserving explicit
+    // destination verses. Report every missing target instead of snapping.
+    function copyLyrics(params) {
+        if (!curScore) return {error: "No score open"};
+        try {
+            params = params || {};
+            var src = integer(params.srcStaff, "srcStaff", 0, curScore.nstaves - 1);
+            var dst = integer(params.dstStaff, "dstStaff", 0, curScore.nstaves - 1);
+            var sv = params.srcVoice === undefined ? 0 : integer(params.srcVoice, "srcVoice", 0, 3);
+            var dv = params.dstVoice === undefined ? 0 : integer(params.dstVoice, "dstVoice", 0, 3);
+            if (src === dst && sv === dv) throw new Error("Source and destination must differ");
+            var source = readCursor(src, sv), syllables = [];
+            for (var walk = 0; source.segment && walk < 100000; walk++) {
+                var e = source.element;
+                for (var li = 0; e && e.lyrics && li < e.lyrics.length; li++) {
+                    var lyric = e.lyrics[li];
+                    syllables.push({tick: source.tick, text: lyric.text, verse: lyric.verse,
+                        syllabic: lyric.syllabic,
+                        length: lyric.lyricTicks ? lyric.lyricTicks.ticks : 0});
+                }
+                if (!source.next()) break;
+            }
+            var protectedSpans = [], scan = readCursor(dst, dv);
+            for (var steps = 0; scan.segment && steps < 100000; steps++) {
+                var chord = scan.element;
+                for (var ix = 0; chord && chord.lyrics && ix < chord.lyrics.length; ix++) {
+                    var own = chord.lyrics[ix];
+                    if (own.lyricTicks && own.lyricTicks.ticks > 0)
+                        protectedSpans.push({start: scan.tick, end: scan.tick + own.lyricTicks.ticks, verse: own.verse});
+                }
+                if (!scan.next()) break;
+            }
+            var copied = 0, existing = 0, unmatched = [], protectedLyrics = [];
+            withCommand(function() {
+                for (var i = 0; i < syllables.length; i++) {
+                    var s = syllables[i];
+                    var c = createCursor({startStaff: dst, voice: dv, startTick: s.tick});
+                    if (!c.segment || c.tick !== s.tick || !c.element || c.element.name !== "Chord") {
+                        unmatched.push({tick: s.tick, text: s.text, reason: "No chord at exact tick"});
+                        continue;
+                    }
+                    var found = false;
+                    for (var j = 0; c.element.lyrics && j < c.element.lyrics.length; j++)
+                        if (c.element.lyrics[j].verse === s.verse) found = true;
+                    if (found) { existing++; continue; }
+                    var protectedBy = null;
+                    for (var span = 0; span < protectedSpans.length; span++) {
+                        var ps = protectedSpans[span];
+                        if (ps.verse === s.verse && s.tick > ps.start && s.tick <= ps.end) protectedBy = ps.start;
+                    }
+                    if (protectedBy !== null) {
+                        protectedLyrics.push({tick: s.tick, text: s.text, melismaStart: protectedBy});
+                        continue;
+                    }
+                    var added = newElement(Element.LYRICS);
+                    added.text = s.text;
+                    added.verse = s.verse;
+                    if (s.syllabic !== undefined) added.syllabic = s.syllabic;
+                    added.lyricTicks = fraction(s.length, 1920);
+                    c.add(added);
+                    var verified = false;
+                    for (var k = 0; c.element.lyrics && k < c.element.lyrics.length; k++) {
+                        var check = c.element.lyrics[k];
+                        if (check.verse === s.verse && check.text === s.text
+                                && (s.syllabic === undefined || check.syllabic === s.syllabic)
+                                && (!check.lyricTicks || check.lyricTicks.ticks === s.length)) verified = true;
+                    }
+                    if (!verified) throw new Error("Could not verify copied lyric at tick " + s.tick);
+                    copied++;
+                }
+            });
+            return {success: true, copied: copied, existing: existing, unmatched: unmatched, protectedLyrics: protectedLyrics};
+        } catch (e) { return {error: e.toString()}; }
+    }
+
     // --- Lyrics: read, set, transform ---
 
     // All lyric syllables in a staff/tick range, with position and verse.
@@ -2078,7 +2299,7 @@ MuseScore {
     }
 
     // Overwrite one existing lyric syllable at an exact chord/rest position.
-    // Creating brand-new lyrics is only reliable through copyRange (native
+    // Creating brand-new lyrics is supported through copyLyrics or copyRange (native
     // paste), so this action refuses positions without an existing syllable.
     function setLyric(params) {
         if (!curScore) return {error: "No score open"};

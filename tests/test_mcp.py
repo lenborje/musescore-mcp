@@ -157,6 +157,36 @@ class MCPBridgeTests(unittest.IsolatedAsyncioTestCase):
         malformed = await self.session.call_tool("processSequence", {"sequence": [{"action": "missing", "params": {}}]})
         self.assertTrue(malformed.isError)
 
+    async def test_copy_key_signatures_without_eval_and_undo(self):
+        before = (await self.call("get_score"))["result"]["analysis"]
+        reply = await self.sequence(("copyKeySignatures", {"srcStaff": 0, "dstStaff": 1}))
+        copied = reply["result"]["results"][0]
+        self.assertTrue(copied.get("success"), reply)
+        self.assertEqual(copied["keySignatures"], [{"tick": 0, "key": -1}, {"tick": 2400, "key": 2}])
+        await self.sequence(("undo", {}))
+        self.assertEqual((await self.call("get_score"))["result"]["analysis"], before)
+
+    async def test_cantai_native_copy_extraction_and_shared_lyrics_without_eval(self):
+        before = (await self.call("get_score"))["result"]["analysis"]
+        reply = await self.sequence(
+            ("insertStaff", {"instrumentId": "alto", "position": 0}),
+            ("copyRange", {"srcStaff": 1, "dstStaff": 0, "startTick": 0, "endTick": 5760}),
+            ("swapVoices", {"voice1": 0, "voice2": 1, "startStaff": 0,
+                            "endStaff": 1, "startTick": 0, "endTick": 5760}),
+            ("extractVoice", {"staff": 0, "chordNote": 1}),
+            ("copyLyrics", {"srcStaff": 1, "dstStaff": 0}),
+            ("setStaffVisible", {"staff": 0, "visible": False}))
+        results = reply["result"]["results"]
+        self.assertTrue(all(r.get("success") for r in results), reply)
+        after = (await self.call("get_score"))["result"]["analysis"]
+        notes = after["measures"][1]["elements"]["staff0"]
+        self.assertTrue(any(e.get("notes") == [{"pitchMidi": 67, "pitchName": "G"}]
+                            for e in notes))
+        self.assertFalse(after["staves"][0]["visible"])
+        for _ in range(6):
+            await self.sequence(("undo", {}))
+        self.assertEqual((await self.call("get_score"))["result"]["analysis"], before)
+
     async def test_staff_duplicate_lyrics_and_visibility_workflow_without_eval(self):
         # The "hidden anglified copy staves" workflow, now via plain actions.
         reply = await self.sequence(
@@ -222,6 +252,9 @@ class MCPBridgeTests(unittest.IsolatedAsyncioTestCase):
             "getInstrumentChanges": {},
             "setInstrumentChange": {"staff": 0, "tick": 0, "instrumentId": "grand-piano"},
             "clearVoice": {"staff": 0, "voice": 3},
+            "extractVoice": {"staff": 0, "chordNote": 0},
+            "copyLyrics": {"srcStaff": 1, "dstStaff": 0},
+            "copyKeySignatures": {"srcStaff": 1, "dstStaff": 0},
         }
         source = (ROOT / "musescore-mcp-plugin.qml").read_text()
         names = set(json.loads(re.search(r"var validCommands = (\[.*?\]);", source, re.S).group(1)))

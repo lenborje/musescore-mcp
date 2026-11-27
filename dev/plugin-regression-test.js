@@ -6,7 +6,7 @@ const Element = {CHORD: 1, REST: 2, TIMESIG: 3, KEYSIG: 4, TEMPO_TEXT: 5, HARMON
     LAYOUT_BREAK: 6, LYRICS: 7, INSTRUMENT_CHANGE: 8};
 const clone = value => JSON.parse(JSON.stringify(value));
 
-function fixture() {
+function fixture(options = {}) {
     let state = {
         measures: [480, 1920, 1440, 1920], // pickup, 4/4, 3/4, 4/4
         tracks: {
@@ -19,9 +19,15 @@ function fixture() {
             5: [{tick:0,pitches:[48],duration:480}, {tick:480,pitches:[52],duration:1920},
                 {tick:2400,pitches:[53],duration:1440}],
         },
+        keys: {0: {0: -1, 2400: 2}},
         annotations: {},
         breaks: {}, // measure start tick -> LayoutBreak element
     };
+    if (options.lyricsEverywhere) state.tracks[0].forEach((e,i)=>e.lyrics=[{text:"word"+i,verse:0}]);
+    if (options.targetMelisma) state.tracks[4][0].lyrics=[{text:"own",verse:0,lyricTicks:{ticks:2400}}];
+    if (options.enharmonic) state.tracks[0][0].tpcs=[5];
+    if (options.tied) state.tracks[0][0].tieForward = true;
+    if (options.lyric) state.tracks[0][0].lyrics[0] = clone(options.lyric);
     let saved, savedScore, active = false, locked = false, nativeStarts = 0, nativeEnds = 0;
     const history = [];
     const commandCalls = [];
@@ -46,14 +52,18 @@ function fixture() {
     const end = () => state.measures.reduce((a,b) => a+b,0);
     function wrap(event, track) {
         if (!event) return null;
-        const notes = event.pitches.map(pitch => ({pitch, tpc:pitch % 12}));
+        const notes = event.pitches.map((pitch,index) => ({pitch,
+            get tpc() {return event.tpcs ? event.tpcs[index] : pitch % 12;},
+            set tpc(value) {event.tpcs ||= event.pitches.map(p=>p % 12);event.tpcs[index]=value;},
+            tieForward:event.tieForward, _event:event, _noteIndex:index}));
         return {name:notes.length ? 'Chord':'Rest', type:notes.length ? Element.CHORD:Element.REST,
-            voice:track % 4, staffIdx:Math.floor(track/4), track, notes,
+            voice:track % 4, staffIdx:Math.floor(track/4), track, notes, _event:event,
             fraction:{ticks:event.tick}, actualDuration:{ticks:event.duration},
             durationType:{type:2,dots:0}, tuplet:event.tuplet || null,
             lyrics:(event.lyrics || []).map(lyric=>({
                 get text() {return lyric.text;}, set text(value) {lyric.text=value;},
-                get plainText() {return lyric.text;},verse:lyric.verse})), visible:true};
+                get plainText() {return lyric.plainText ?? lyric.text;},verse:lyric.verse,
+                syllabic:lyric.syllabic,lyricTicks:lyric.lyricTicks})), visible:true};
     }
     function segment(tick) {
         return {tick, annotations:state.annotations[tick] || [],
@@ -142,6 +152,7 @@ function fixture() {
                 newTracks[remap[Math.floor(t/4)]*4+(t%4)]=state.tracks[t];
             }
             state.tracks=newTracks;
+            state.keys=Object.fromEntries(Object.entries(state.keys).map(([staff,keys])=>[remap[Number(staff)],keys]));
             this.staves=remaining;
             this.nstaves=remaining.length;
             for (const p of this.parts) {
@@ -151,11 +162,16 @@ function fixture() {
         },
         firstSegment() {
             const ticks=[...new Set([...measures().map(m=>m.tick.ticks),
-                ...Object.values(state.tracks).flat().map(e=>e.tick)])].sort((a,b)=>a-b);
+                ...Object.values(state.tracks).flat().map(e=>e.tick),
+                ...Object.values(state.keys).flatMap(keys=>Object.keys(keys).map(Number))])].sort((a,b)=>a-b);
             const segs=[];
             for (const tick of ticks) {
-                if (tick===0 || tick===2400) segs.push({tick,annotations:[],
-                    elementAt:track=>track===0 ? {type:Element.KEYSIG,actualKey:tick===0 ? -1:2}:null});
+                if (Object.values(state.keys).some(keys=>keys[tick]!==undefined)) segs.push({tick,annotations:[],
+                    elementAt(track) {
+                        const staff=track/4;
+                        return track%4===0 && state.keys[staff]?.[tick]!==undefined
+                            ? {type:Element.KEYSIG,actualKey:state.keys[staff][tick],generated:false,_keyStaff:staff,_keyTick:tick}:null;
+                    }});
                 segs.push(segment(tick));
             }
             segs.forEach((seg,i)=>seg.next=segs[i+1] || null);
@@ -165,6 +181,11 @@ function fixture() {
             let position=null, duration=480;
             const c={staffIdx:0,voice:0,
                 get track() {return this.staffIdx*4+this.voice;},
+                get keySignature() {
+                    const keys=state.keys[this.staffIdx] || {};
+                    const ticks=Object.keys(keys).map(Number).filter(t=>t<=this.tick).sort((a,b)=>a-b);
+                    return ticks.length ? keys[ticks.at(-1)] : score.keysig;
+                },
                 get tick() {return position===null ? 0:position;},
                 get segment() {return position===null ? null:segment(position);},
                 get element() {return position===null ? null:wrap((state.tracks[this.track] || []).find(e=>e.tick===position),this.track);},
@@ -188,6 +209,8 @@ function fixture() {
                         es.push({tick:position,pitches:[pitch],duration});
                         state.tracks[this.track]=es.sort((a,b)=>a.tick-b.tick);
                     }
+                    // Native Cursor.addNote advances by the inserted duration.
+                    position += duration;
                 },
                 addRest() {
                     const es=(state.tracks[this.track] || []).filter(e=>e.tick!==position);
@@ -200,11 +223,16 @@ function fixture() {
                     e.duration=span.ticks/ratio.numerator;e.tuplet={duration:span};
                 },
                 add(element) {
+                    if (element.type === Element.KEYSIG) {
+                        (state.keys[this.staffIdx] ||= {})[position]=element.actualKey;
+                        return;
+                    }
                     if (element.type === Element.LYRICS) {
                         const es=state.tracks[this.track] ||= [];
                         let e=es.find(x=>x.tick===position);
                         if (!e) {e={tick:position,pitches:[],duration};es.push(e);es.sort((a,b)=>a.tick-b.tick);}
-                        (e.lyrics ||= []).push({text:element.text,verse:element.verse || 0});
+                        (e.lyrics ||= []).push({text:element.text,verse:element.verse || 0,
+                            syllabic:element.syllabic,lyricTicks:element.lyricTicks});
                         return;
                     }
                     element.track=this.track;element.staffIdx=this.staffIdx;
@@ -272,7 +300,21 @@ function fixture() {
             }
         }
     }
-    const context=loadPlugin({curScore:score,Element,cmd,mscoreMajorVersion:4,mscoreMinorVersion:7,
+    function removeElement(element) {
+        if (options.failRemove) throw new Error('simulated native removal failure');
+        if (element._keyStaff !== undefined) {
+            delete state.keys[element._keyStaff][element._keyTick];
+            return;
+        }
+        const event=element._event;
+        if (element._noteIndex !== undefined) {
+            event.pitches.splice(element._noteIndex,1);
+            if (event.tpcs) event.tpcs.splice(element._noteIndex,1);
+        }
+        else for (const track of Object.keys(state.tracks))
+            state.tracks[track]=state.tracks[track].filter(e=>e!==event);
+    }
+    const context=loadPlugin({curScore:score,Element,cmd,removeElement,mscoreMajorVersion:4,mscoreMinorVersion:7,
         newElement:type=>({type, name: type===Element.TEMPO_TEXT ? 'TempoText'
             : type===Element.LAYOUT_BREAK ? 'LayoutBreak'
             : type===Element.LYRICS ? 'Lyrics'
@@ -511,6 +553,32 @@ check('copyRange with voice copies only that voice, lyrics included, and is undo
     c.undo();
     assert(!f.state().tracks[8] || !f.state().tracks[8].length);
 });
+check('single-voice copy retains enharmonic spelling after the native cursor advances',()=>{
+    const f=fixture({enharmonic:true}),c=f.c;
+    c.insertStaff({instrumentId:'flute'});
+    const r=c.copyRange({srcStaff:0,dstStaff:2,voice:0,startTick:0,endTick:5760});
+    assert.equal(r.success,true,r.error);
+    assert.equal(f.state().tracks[8][0].tpcs[0],5);
+    assert.equal(f.state().tracks[8][0].pitches[0],60);
+});
+check('single-voice copy reports the first lost tie and rolls the destination back',()=>{
+    const f=fixture({tied:true}),c=f.c;
+    c.insertStaff({instrumentId:'flute'});
+    const before=f.state();
+    const r=c.copyRange({srcStaff:0,dstStaff:2,voice:0,startTick:0,endTick:5760});
+    assert.match(r.error,/at event 0; expected/);
+    assert.match(r.error,/tieForward/);
+    assert.match(r.error,/Edit rolled back/);
+    assert.deepEqual(f.state(),before);
+});
+check('single-voice copy preserves formatted lyrics, verse, syllabic and melisma length',()=>{
+    const f=fixture({lyric:{text:'<b>Gloria</b>',plainText:'Gloria',verse:2,syllabic:1,lyricTicks:{ticks:480}}}),c=f.c;
+    c.insertStaff({instrumentId:'flute'});
+    const r=c.copyRange({srcStaff:0,dstStaff:2,voice:0,startTick:0,endTick:5760});
+    assert.equal(r.success,true,r.error);
+    assert.deepEqual(f.state().tracks[8][0].lyrics[0],{
+        text:'<b>Gloria</b>',verse:2,syllabic:1,lyricTicks:{ticks:480}});
+});
 check('copyRange chordNote splits chords one note per target staff, lyrics on the first',()=>{
     const f=fixture(),c=f.c;
     c.insertStaff({instrumentId:'flute'}); // staff 2
@@ -530,6 +598,69 @@ check('copyRange chordNote splits chords one note per target staff, lyrics on th
     assert.equal(f.state().tracks[8][0].lyrics[0].text,'å'); // staff2 voice0 = track 8
     assert(!f.state().tracks[12] || !f.state().tracks[12].some(e=>e.tick===0&&e.pitches.length));
     assert.match(c.copyRange({srcStaff:0,dstStaff:2,chordNote:1}).error,/requires voice/);
+});
+check('extractVoice preserves native ties, removes other voices and duplicates unison notes',()=>{
+    const f=fixture({tied:true}),c=f.c;
+    c.selectCustomRange({startTick:0,endTick:5760,startStaff:0,endStaff:1});
+    assert.equal(c.swapVoices({voice1:0,voice2:1,startStaff:0,endStaff:1,startTick:0,endTick:5760}).success,true);
+    const before=f.state();
+    const r=c.extractVoice({staff:0,chordNote:1});
+    assert.equal(r.success,true,r.error);
+    assert.deepEqual(f.state().tracks[0].find(e=>e.tick===480).pitches,[67]);
+    assert.deepEqual(f.state().tracks[0].find(e=>e.tick===0).pitches,[60]);
+    assert.equal(f.state().tracks[1].length,0);
+    c.undo();assert.deepEqual(f.state(),before);
+    const tied=fixture({tied:true});
+    assert.equal(tied.c.extractVoice({staff:0}).success,true);
+    assert.equal(tied.state().tracks[0][0].tieForward,true);
+});
+check('extractVoice rejects invalid chord picks and rolls back native removal failures',()=>{
+    const f=fixture(),before=f.state();
+    assert.match(f.c.extractVoice({staff:99}).error,/staff/);
+    const broken=fixture({failRemove:true}),original=broken.state();
+    assert.match(broken.c.extractVoice({staff:0}).error,/simulated native/);
+    assert.deepEqual(broken.state(),original);
+    assert.deepEqual(f.state(),before);
+});
+check('copyKeySignatures copies a changing key timeline without touching notes and supports undo',()=>{
+    const f=fixture(),before=f.state();
+    const r=f.c.copyKeySignatures({srcStaff:0,dstStaff:1});
+    assert.equal(r.success,true,r.error);
+    assert.deepEqual(plain(r.keySignatures),[{tick:0,key:-1},{tick:2400,key:2}]);
+    assert.deepEqual(f.state().keys[1],before.keys[0]);
+    assert.deepEqual(f.state().tracks,before.tracks);
+    assert.deepEqual(f.state().keys[0],before.keys[0]);
+    f.c.undo();assert.deepEqual(f.state(),before);
+    assert.match(f.c.copyKeySignatures({srcStaff:0,dstStaff:0}).error,/must differ/);
+    assert.match(f.c.copyKeySignatures({srcStaff:999,dstStaff:0}).error,/srcStaff/);
+});
+check('copyKeySignatures rolls back when native removal fails',()=>{
+    const f=fixture({failRemove:true}),before=f.state();
+    assert.match(f.c.copyKeySignatures({srcStaff:1,dstStaff:0}).error,/simulated native/);
+    assert.deepEqual(f.state(),before);
+});
+check('copyLyrics does not insert syllables inside an explicit destination melisma',()=>{
+    const f=fixture({lyricsEverywhere:true,targetMelisma:true});
+    const r=f.c.copyLyrics({srcStaff:0,dstStaff:1});
+    assert.equal(r.success,true,r.error);
+    assert.equal(r.existing,1);
+    assert.equal(r.copied,1);
+    assert.deepEqual(plain(r.protectedLyrics.map(l=>l.tick)),[480,2400]);
+    assert.equal(f.state().tracks[4][1].lyrics,undefined);
+});
+check('copyLyrics reports unmatched rhythms, preserves explicit text and supports undo',()=>{
+    const f=fixture({lyricsEverywhere:true}),c=f.c,before=f.state();
+    const r=c.copyLyrics({srcStaff:0,dstStaff:1,dstVoice:1});
+    assert.equal(r.success,true,r.error);
+    assert.equal(r.copied,3);
+    assert.equal(r.unmatched.length,1);
+    assert.equal(r.unmatched[0].tick,3840);
+    assert.equal(c.setLyric({staff:1,voice:1,tick:0,text:'own word'}).success,true);
+    const again=c.copyLyrics({srcStaff:0,dstStaff:1,dstVoice:1});
+    assert.equal(again.existing,3);
+    assert.equal(f.state().tracks[5][0].lyrics[0].text,'own word');
+    c.undo();c.undo();c.undo();assert.deepEqual(f.state(),before);
+    assert.match(c.copyLyrics({srcStaff:0,dstStaff:0}).error,/must differ/);
 });
 check('clearVoice removes only rests, refuses pitched content; swapVoices normalizes a copy into voice 0',()=>{
     const f=fixture(),c=f.c;
