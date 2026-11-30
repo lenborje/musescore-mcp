@@ -1,8 +1,27 @@
-# Agent cookbook: run_qml
+# Agent cookbook: score editing and Cantai vocal copies
 
-Working reference for writing code for the `run_qml` MCP tool. It executes
-your JavaScript inside the MuseScore plugin, in-process, with live access to
-the open score. Read this before your first run.
+For Cantai preparation, start with the [Cantai recipe](#recipe-generateupdate-cantai-vocal-staves-with-optional-anglification).
+It uses ordinary editing tools and does not require `run_qml`.
+Hosts without MCP resource support can call `read_documentation(topic="cantai")`;
+follow `next_offset` until null before editing. The CLI alternative is
+`musescore-mcp docs cookbook`.
+
+Prefer named tools: `get_voices`, `get_lyrics`, `insert_staff`, `copy_range`,
+`copy_key_signatures`, `swap_voices`, `extract_voice`, `clear_voice`,
+`copy_lyrics`, `transform_lyrics`, `set_staff_visible`, `set_staff_mute`,
+and `get_mixer_info`. Their parameters use snake_case. The JSON examples below
+use camelCase **plugin actions**, each passed inside a `processSequence` list;
+these action names are not separate MCP tool names. Retrieve precise action
+schemas with `get_action_schema(action="copyRange")`.
+
+Sequences stop on error and return `completedCount`, zero-based `failedIndex`,
+`failedAction`, `skippedCount`, and the attempted actions' `results`.
+Earlier completed actions remain applied; do not blindly retry the entire list.
+Responses omit full score summaries unless `includeScore: true` is requested.
+Re-read metadata after every staff insertion; never reuse earlier staff indices.
+
+The following reference describes `run_qml`, the optional JavaScript tool with
+live access to the open score. Read its contract before using it.
 
 ## Contract
 
@@ -240,6 +259,14 @@ This workflow uses ordinary `processSequence` actions; `run_qml` is not
 required. Use native whole-staff copy and then filter the copy with
 `extractVoice`. This preserves MuseScore's anchored ties, tuplets and
 lyric properties rather than trying to reconstruct them from MIDI pitches.
+
+Prefer the named MCP tools (`insert_staff`, `copy_range`, `swap_voices`,
+`extract_voice`, etc.) with snake_case parameters. JSON snippets here are
+camelCase **plugin actions** for `processSequence`, not independent MCP tools.
+Use `get_action_schema` when constructing a batch. Batches stop on errors but
+retain earlier completed edits: inspect `results`, `completedCount` and
+`failedIndex` before attempting recovery. Do not retry a whole failed batch.
+For focused verification use `get_score_range` (one staff, up to 16 measures).
 
 ### 1. Inspect and plan before inserting
 

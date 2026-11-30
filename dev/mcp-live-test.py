@@ -47,18 +47,18 @@ return out;
 
 
 async def exercise(session, args):
-    async def call(name, arguments=None):
+    async def call(name, arguments=None, expect_error=False):
         result = await session.call_tool(name, arguments or {})
-        if result.isError:
+        if bool(result.isError) != expect_error:
             raise RuntimeError(result)
         envelope = json.loads(result.content[0].text)
-        if envelope.get("status") != "success":
+        if envelope.get("status") != ("error" if expect_error else "success"):
             raise RuntimeError(envelope)
         return envelope["result"]
 
     async def action(name, params=None, expect_error=False):
-        result = await call("processSequence", {"sequence": [{"action": name, "params": params or {}}]})
-        if "error" in result:
+        result = await call("processSequence", {"sequence": [{"action": name, "params": params or {}}]}, expect_error=expect_error)
+        if "error" in result and not expect_error:
             raise RuntimeError(result)
         inner = result["results"][0]
         if expect_error:
@@ -67,8 +67,8 @@ async def exercise(session, args):
             raise RuntimeError(inner)
         return inner
 
-    async def run(code):
-        return await call("run_qml", {"code": code})
+    async def run(code, expect_error=False):
+        return await call("run_qml", {"code": code}, expect_error=expect_error)
 
     # Read metadata first: do not execute arbitrary code against an unknown score.
     meta = (await call("get_score_metadata"))["metadata"]
@@ -199,7 +199,7 @@ async def exercise(session, args):
 
     if args.eval:
         for ending in ['throw new Error("deliberate rollback");', 'var x={};x.x=x;return x;']:
-            reply = await run('ctx.processCommand({action:"appendMeasure",params:{count:1}});ctx.getScoreSummary();' + ending)
+            reply = await run('ctx.processCommand({action:"appendMeasure",params:{count:1}});ctx.getScoreSummary();' + ending, expect_error=True)
             assert reply.get("status") == "error", reply
             await restored()
         print("PASS native nested rollback and JSON serialization failure rollback")

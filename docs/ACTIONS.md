@@ -3,9 +3,40 @@
 Reference for the plugin actions, as called through the `processSequence`
 MCP tool (or one at a time over the WebSocket protocol).
 
-Protocol: every command is `{"action": "<name>", "params": {...}}` and every
-response is `{"status": "success", "result": {...}}` or
-`{"status": "error", "message": "..."}`.
+Protocol: every command is `{"action": "<name>", "params": {...}}`. Responses
+carry `status: "success"` or `status: "error"`, `pluginVersion`, and a `result`
+receipt (or `message` for an uncaught dispatcher exception). Returned action
+errors and `success: false` also set the outer error status. MCP tool failures
+set `isError: true` and preserve the JSON receipt in text and structured content.
+
+## Batch execution and discovery (1.1)
+
+`processSequence(sequence=[...], includeScore=false)` validates all action
+parameters, including nested sequences, before sending the request. Use
+`get_action_schema(action="...")` for the precise input schema of one action;
+the batch tool deliberately publishes a compact schema. Nesting is limited to 32.
+
+At execution, stop at the first returned or thrown error. `results` retains
+attempted actions; `completedCount` counts successful top-level actions;
+`failedIndex` is zero-based; `failedAction` names the failed action;
+`skippedCount` counts remaining top-level entries. Nested receipts report their
+own progress. `sequenceRolledBack: false` means earlier completed edits remain
+applied. An individual edit's rollback does not roll back the whole batch.
+On failure inspect before retrying; non-undoable playback changes need explicit
+restoration. If optional final read-back fails, `readbackError` is reported while
+preserving completed action receipts. Validation failures before dispatch report
+`dispatched: false` and `completedCount: 0`.
+
+Batch receipts omit `currentScore` by default, and nested navigation receipts
+omit selected-element arrays and full summaries. Set `includeScore: true` for
+one full final score, or explicitly use `get_score`. `get_cursor_info` also
+defaults to compact output; use `verbose=true` for a full score summary.
+Explicit `getScore` actions still return their requested full data.
+
+Ordinary Cantai editing has named MCP tools with snake_case parameters;
+plugin actions below retain their camelCase wire names. Use
+`read_documentation(topic="cantai")` for the workflow, or `topic="actions"`
+for this reference. Follow `next_offset` to read subsequent pages.
 
 Conventions:
 
@@ -14,15 +45,16 @@ Conventions:
   1-4 voice parameter to match the playbackVoice1-4 API.
 - `duration`/`ratio` objects are `{numerator: int, denominator: int}`.
 - Ticks: 480 per quarter note.
-- Actions that move the cursor report `currentSelection` (including
-  `voice` — the current input voice) and usually `currentScore` (a full
-  summary of all staves and voices).
+- Actions that move the cursor report `currentSelection`, including `voice`.
+  Within batches, selection receipts are compact and `currentScore` is null;
+  standalone WebSocket navigation retains its historical verbose default.
 
 ## Score
 
 | Action | Params | Notes |
 |---|---|---|
 | `getScore` | – | Full analysis via `getScoreSummary`. |
+| `getScoreRange` | `staff` (0-based), `startMeasure` (1-based), optional `endMeasure` (inclusive) | One staff and at most 16 measures. Default end = start. Absolute tick, measure and staff/voice indices are preserved. `scope` describes the slice; `numMeasures`/`numStaves` remain whole-score totals. Named MCP tool: `get_score_range(staff, start_measure, end_measure)`. |
 | `getScoreMetadata` | – | Pure read: native meta tags and logical measure boundaries. Each measure includes `startTick`, `endTick`, `durationTicks`, nominal time signature and the key in force on staff 0. A pickup retains its shorter actual duration. |
 | `syncStateToSelection` | – | Rebuild state from MuseScore's current selection. |
 | `getCursorInfo` | `verbose` ("false" to skip score summary) | Current position incl. `voice`. |

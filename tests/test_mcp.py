@@ -81,26 +81,27 @@ class MCPBridgeTests(unittest.IsolatedAsyncioTestCase):
         self.plugin.stdin.close()
         await self.plugin.wait()
 
-    async def call(self, name, arguments=None):
+    async def call(self, name, arguments=None, expect_error=False):
         result = await self.session.call_tool(name, arguments or {})
-        self.assertFalse(result.isError, result)
+        self.assertEqual(bool(result.isError), expect_error, result)
         return json.loads(result.content[0].text)
 
-    async def sequence(self, *actions):
+    async def sequence(self, *actions, expect_error=False, include_score=False):
         return await self.call("processSequence", {"sequence": [
-            {"action": action, "params": params} for action, params in actions]})
+            {"action": action, "params": params} for action, params in actions],
+            "includeScore": include_score}, expect_error=expect_error)
 
     async def test_schema_matches_plugin_and_documents_are_readable(self):
         tools = (await self.session.list_tools()).tools
-        self.assertEqual(len(tools), 7)
+        self.assertEqual(len(tools), 23)
         schema = next(t.inputSchema for t in tools if t.name == "processSequence")
-        names = {
-            schema["$defs"][v["$ref"].split("/")[-1]]["properties"]["action"]["const"]
-            for v in schema["properties"]["sequence"]["items"]["anyOf"]}
+        names = set(schema["$defs"]["SequenceStep"]["properties"]["action"]["enum"])
+        self.assertLess(len(json.dumps(schema)), 2000)
         source = (ROOT / "musescore-mcp-plugin.qml").read_text()
         array = re.search(r"var validCommands = (\[.*?\]);", source, re.S).group(1)
         self.assertEqual(names, set(json.loads(array)))
-        self.assertEqual(set(schema["$defs"]["swapVoicesParams"]["required"]), {"voice1", "voice2"})
+        detail = await self.call("get_action_schema", {"action": "swapVoices"})
+        self.assertEqual(set(detail["inputSchema"]["$defs"]["swapVoicesParams"]["required"]), {"voice1", "voice2"})
         resources = (await self.session.list_resources()).resources
         self.assertEqual(len(resources), 3)
         for resource in resources:
@@ -115,7 +116,7 @@ class MCPBridgeTests(unittest.IsolatedAsyncioTestCase):
         await self.sequence(("undo", {}))
         after = (await self.call("get_score"))["result"]["analysis"]
         self.assertEqual(after, before)
-        disabled = await self.call("run_qml", {"code": "return 1;"})
+        disabled = await self.call("run_qml", {"code": "return 1;"}, expect_error=True)
         self.assertIn("disabled", disabled["result"]["error"])
 
     async def test_filters_and_nested_sequence_survive_schema_validation(self):
@@ -132,7 +133,7 @@ class MCPBridgeTests(unittest.IsolatedAsyncioTestCase):
             ("selectCustomRange", {"startTick": 480, "endTick": 2400, "startStaff": 1, "endStaff": 2}),
             ("goToMeasure", {"measure": 2, "voice": 1}),
             ("addNote", {"pitch": 72, "duration": {"numerator": 1, "denominator": 4},
-                         "advanceCursorAfterAction": False}))
+                         "advanceCursorAfterAction": False}), include_score=True)
         inner = reply["result"]
         self.assertTrue(all(r.get("success") for r in inner["results"]), reply)
         elements = inner["currentScore"]["measures"][1]["elements"]["staff1"]
@@ -150,12 +151,134 @@ class MCPBridgeTests(unittest.IsolatedAsyncioTestCase):
             else:
                 self.assertEqual(reply["result"]["metadata"]["title"], "Regression score")
 
-    async def test_errors_keep_the_established_plugin_envelope(self):
-        reply = await self.sequence(("setVoiceVisibility", {"staff": 0, "voice": 1, "visible": False}))
-        self.assertEqual(reply["status"], "success")
+    async def test_plugin_errors_set_mcp_error_and_preserve_receipts(self):
+        reply = await self.sequence(("setVoiceVisibility", {"staff": 0, "voice": 1, "visible": False}), expect_error=True)
+        self.assertEqual(reply["status"], "error")
         self.assertIn("linked part", reply["result"]["results"][0]["error"])
         malformed = await self.session.call_tool("processSequence", {"sequence": [{"action": "missing", "params": {}}]})
         self.assertTrue(malformed.isError)
+
+    async def test_failed_batch_stops_preserves_prior_edit_and_reports_progress(self):
+        before = (await self.call("get_score"))["result"]["analysis"]
+        reply = await self.sequence(
+            ("appendMeasure", {"count": 1}),
+            ("goToMeasure", {"measure": 999}),
+            ("appendMeasure", {"count": 3}), expect_error=True)
+        receipt = reply["result"]
+        self.assertFalse(receipt["success"])
+        self.assertEqual(receipt["completedCount"], 1)
+        self.assertEqual(receipt["failedIndex"], 1)
+        self.assertEqual(receipt["failedAction"], "goToMeasure")
+        self.assertEqual(receipt["skippedCount"], 1)
+        self.assertFalse(receipt["sequenceRolledBack"])
+        self.assertEqual(len(receipt["results"]), 2)
+        self.assertEqual((await self.call("get_score_metadata"))["result"]["metadata"]["numMeasures"],
+                         before["numMeasures"] + 1)
+        await self.sequence(("undo", {}))
+        self.assertEqual((await self.call("get_score"))["result"]["analysis"], before)
+
+    async def test_nested_failure_stops_outer_batch(self):
+        reply = await self.sequence(
+            ("processSequence", {"sequence": [
+                {"action": "goToMeasure", "params": {"measure": 999}},
+                {"action": "appendMeasure", "params": {"count": 1}}]}),
+            ("appendMeasure", {"count": 1}), expect_error=True)
+        self.assertEqual(reply["result"]["completedCount"], 0)
+        self.assertEqual(reply["result"]["skippedCount"], 1)
+        self.assertEqual(reply["result"]["results"][0]["failedAction"], "goToMeasure")
+        self.assertEqual((await self.call("get_score_metadata"))["result"]["metadata"]["numMeasures"], 4)
+
+    async def test_validation_of_later_and_nested_steps_precedes_any_edit(self):
+        before = (await self.call("get_score"))["result"]["analysis"]
+        reply = await self.sequence(
+            ("appendMeasure", {"count": 1}),
+            ("processSequence", {"sequence": [{"action": "copyRange", "params": {"srcStaff": 0}}]}),
+            expect_error=True)
+        self.assertFalse(reply["dispatched"])
+        self.assertEqual(reply["completedCount"], 0)
+        self.assertIn("dstStaff", reply["error"])
+        self.assertEqual((await self.call("get_score"))["result"]["analysis"], before)
+
+    async def test_compact_batch_and_explicit_full_readback(self):
+        compact = await self.sequence(("goToMeasure", {"measure": 2}), ("ping", {}))
+        receipt = compact["result"]
+        self.assertNotIn("currentScore", receipt)
+        self.assertIsNone(receipt["results"][0]["currentScore"])
+        self.assertNotIn("elements", receipt["currentSelection"])
+        full = await self.sequence(("ping", {}), include_score=True)
+        self.assertEqual(full["result"]["currentScore"],
+                         (await self.call("get_score"))["result"]["analysis"])
+        self.assertLess(len(json.dumps(compact)), len(json.dumps(full)) / 2)
+
+    async def test_score_range_matches_full_score_with_absolute_positions(self):
+        await self.sequence(("setHarmony", {"staff": 1, "startTick": 480, "text": "Dm7"}),
+                            ("setHarmony", {"staff": 0, "startTick": 480, "text": "C"}))
+        full = (await self.call("get_score"))["result"]["analysis"]
+        selected = (await self.call("get_score_range", {
+            "staff": 1, "start_measure": 2, "end_measure": 3}))["result"]["analysis"]
+        self.assertEqual(selected["numMeasures"], 4)
+        self.assertEqual(selected["numStaves"], 2)
+        self.assertEqual(selected["staves"], full["staves"][1:2])
+        self.assertEqual(selected["scope"]["startTick"], 480)
+        self.assertEqual(selected["scope"]["endTick"], 3840)
+        self.assertEqual([m["measure"] for m in selected["measures"]], [2, 3])
+        for actual, expected in zip(selected["measures"], full["measures"][1:3]):
+            self.assertEqual(actual["elements"], {"staff1": expected["elements"]["staff1"]})
+            self.assertEqual(actual["numElements"], len(actual["elements"]["staff1"]))
+            self.assertEqual(actual["harmonies"], [h for h in expected["harmonies"] if h["staffIdx"] == 1])
+        await self.call("get_score_range", {"staff": 1, "start_measure": 3, "end_measure": 2}, expect_error=True)
+        self.assertEqual((await self.call("get_score"))["result"]["analysis"], full)
+
+    async def test_documentation_tool_pages_complete_cantai_recipe(self):
+        pages = []
+        offset = 0
+        while offset is not None:
+            page = await self.call("read_documentation", {"topic": "cantai", "offset": offset, "limit": 60})
+            pages.append(page["text"])
+            offset = page["next_offset"]
+        text = "\n".join(pages)
+        self.assertGreater(len(pages), 1)
+        self.assertTrue(text.startswith("## Recipe:"))
+        for term in ["run_qml", "copyKeySignatures", "clearVoice", "name-choir-parts", "set-mixer-sound"]:
+            self.assertIn(term, text)
+        self.assertIn("not\nrequired", text)
+
+    async def test_named_tools_complete_vocal_copy_workflow_without_eval(self):
+        before = (await self.call("get_score"))["result"]["analysis"]
+        await self.call("insert_staff", {"instrument_id": "alto", "position": 0})
+        meta = (await self.call("get_score_metadata"))["result"]["metadata"]
+        self.assertEqual(meta["numStaves"], 3)
+        await self.call("copy_range", {"src_staff": 1, "dst_staff": 0, "start_tick": 0, "end_tick": 5760})
+        await self.call("copy_key_signatures", {"src_staff": 1, "dst_staff": 0})
+        await self.call("swap_voices", {"staff": 0, "voice1": 0, "voice2": 1,
+                                       "start_tick": 0, "end_tick": 5760})
+        await self.call("extract_voice", {"staff": 0, "chord_note": 1})
+        for voice in (1, 2, 3):
+            await self.call("clear_voice", {"staff": 0, "voice": voice})
+        await self.call("copy_lyrics", {"src_staff": 1, "dst_staff": 0})
+        await self.call("transform_lyrics", {"staff": 0, "rules": [["a", "b"]]})
+        copy_lyrics = (await self.call("get_lyrics", {"staff": 0}))["result"]["results"][0]["lyrics"]
+        original_lyrics = (await self.call("get_lyrics", {"staff": 1}))["result"]["results"][0]["lyrics"]
+        self.assertEqual(copy_lyrics[0]["text"], "b\u030a")
+        self.assertEqual(original_lyrics[0]["text"], "a\u030a")
+        await self.call("set_staff_visible", {"staff": 0, "visible": False})
+        await self.call("set_staff_mute", {"staff": 0, "mute": False})
+        census = (await self.call("get_voices", {"staff": 0}))["result"]["results"][0]
+        self.assertTrue(all(v["elementCount"] == 0 for v in census["staves"][0]["voices"][1:]))
+        after = (await self.call("get_score"))["result"]["analysis"]
+        self.assertFalse(after["staves"][0]["visible"])
+        for old, new in zip(before["measures"], after["measures"]):
+            for staff in range(2):
+                # Insertion shifts staff indices; source musical data is preserved.
+                original = [{**e, "staffIdx": staff + 1} for e in old["elements"][f"staff{staff}"]]
+                self.assertEqual(new["elements"][f"staff{staff + 1}"], original)
+
+    async def test_named_tool_rejects_invalid_voice_before_edit(self):
+        before = (await self.call("get_score"))["result"]["analysis"]
+        for name, args in [("extract_voice", {"staff": -1}), ("clear_voice", {"staff": 0, "voice": 4})]:
+            result = await self.session.call_tool(name, args)
+            self.assertTrue(result.isError)
+        self.assertEqual((await self.call("get_score"))["result"]["analysis"], before)
 
     async def test_copy_key_signatures_without_eval_and_undo(self):
         before = (await self.call("get_score"))["result"]["analysis"]
@@ -218,6 +341,7 @@ class MCPBridgeTests(unittest.IsolatedAsyncioTestCase):
         duration = {"numerator": 1, "denominator": 4}
         cases = {
             "getScore": {}, "getScoreMetadata": {}, "getCursorInfo": {},
+            "getScoreRange": {"staff": 0, "startMeasure": 1, "endMeasure": 2},
             "getVoices": {"staff": 1}, "getHarmonies": {}, "getMixerInfo": {},
             "ping": {}, "syncStateToSelection": {},
             "goToBeginningOfScore": {}, "goToMeasure": {"measure": 2, "voice": 1},
@@ -261,8 +385,8 @@ class MCPBridgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(set(cases), names)
         for action, params in cases.items():
             with self.subTest(action=action):
-                reply = await self.sequence((action, params))
-                text = json.dumps(reply)
+                raw = await self.session.call_tool("processSequence", {"sequence": [{"action": action, "params": params}]})
+                text = " ".join(c.text for c in raw.content)
                 for invalid in ["Unknown command", "Invalid command", "ReferenceError", "TypeError"]:
                     self.assertNotIn(invalid, text)
 
@@ -279,6 +403,6 @@ class MCPEvalTests(MCPBridgeTests):
         for ending in ['throw new Error("rollback");', 'var x={};x.x=x;return x;']:
             before = (await self.call("get_score"))["result"]["analysis"]
             result = await self.call("run_qml", {"code":
-                'ctx.processCommand({action:"appendMeasure",params:{count:1}});ctx.getScoreSummary();' + ending})
+                'ctx.processCommand({action:"appendMeasure",params:{count:1}});ctx.getScoreSummary();' + ending}, expect_error=True)
             self.assertEqual(result["result"]["status"], "error")
             self.assertEqual((await self.call("get_score"))["result"]["analysis"], before)

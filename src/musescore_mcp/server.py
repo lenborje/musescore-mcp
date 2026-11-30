@@ -36,10 +36,12 @@ import json
 import logging
 import os
 import sys
-from typing import Any, Dict, List, Literal, NotRequired, Optional, Tuple, TypedDict, Union
+from typing import Any, Dict, List, Literal, NotRequired, Optional, Tuple, TypedDict, Union, get_args
 
 import websockets
 from mcp.server.fastmcp import FastMCP
+from mcp.types import CallToolResult, TextContent, ToolAnnotations
+from pydantic import TypeAdapter
 from websockets.protocol import State
 
 from . import assets, __version__
@@ -80,6 +82,7 @@ class MuseScoreClient:
         self.websocket = None
         self.response_timeout = response_timeout
         self._lock = asyncio.Lock()
+        self._plugin_version = None
 
     async def connect(self) -> bool:
         """Open the WebSocket if it is not already open. Never replaces a live socket."""
@@ -87,7 +90,8 @@ class MuseScoreClient:
             return await self._open_socket()
 
     async def send_command(self, action: str,
-                           params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+                           params: Optional[Dict[str, Any]] = None,
+                           required_plugin_version: Optional[str] = None) -> Dict[str, Any]:
         """Deliver one action to the plugin and return its reply object.
 
         Returns ``{"error": ...}`` (plus ``outcomeUnknown`` on transport
@@ -98,14 +102,31 @@ class MuseScoreClient:
         async with self._lock:
             if not await self._open_socket():
                 return {"error": "Not connected to MuseScore"}
+            dispatched = False
             try:
+                # Verify on this socket under the same request lock. Reconnects
+                # discard the cached version, so no edit reaches an old plugin.
+                if required_plugin_version is not None:
+                    if self._plugin_version is None:
+                        async with asyncio.timeout(self.response_timeout):
+                            await self.websocket.send('{"action":"ping","params":{}}')
+                            handshake = json.loads(await self.websocket.recv())
+                        if not isinstance(handshake, dict) or handshake.get("status") != "success" or handshake.get("result") != "pong":
+                            raise ValueError("Invalid plugin version handshake")
+                        self._plugin_version = handshake.get("pluginVersion")
+                    if self._plugin_version != required_plugin_version:
+                        return {"error": "Plugin/server version mismatch: install the matching plugin, fully restart MuseScore and reconnect the MCP host",
+                                "pluginVersion": self._plugin_version, "serverVersion": required_plugin_version,
+                                "dispatched": False, "completedCount": 0}
                 logger.info("Sending action %s (%d bytes)", action, len(request.encode()))
                 async with asyncio.timeout(self.response_timeout):
+                    dispatched = True
                     await self.websocket.send(request)
                     raw = await self.websocket.recv()
                 reply = json.loads(raw)
                 if not isinstance(reply, dict):
                     raise ValueError("Expected a plugin response object")
+                self._plugin_version = reply.get("pluginVersion")
                 logger.info("Received action %s response (%d bytes)", action, len(raw))
                 return reply
             except asyncio.CancelledError:
@@ -117,8 +138,10 @@ class MuseScoreClient:
                 reason = "Response timed out" if isinstance(error, TimeoutError) else str(error)
                 logger.warning("Action %s transport failed (%s)", action, type(error).__name__)
                 return {"error": reason,
-                        "outcomeUnknown": True,
-                        "message": "The action may have executed. Inspect the score before retrying; no automatic replay was attempted."}
+                        "outcomeUnknown": dispatched,
+                        "dispatched": dispatched,
+                        "message": ("The action may have executed. Inspect the score before retrying; no automatic replay was attempted."
+                                    if dispatched else "Handshake failed before the action was dispatched; no edit was sent.")}
 
     async def close(self) -> None:
         """Close the WebSocket, if one is open."""
@@ -141,6 +164,7 @@ class MuseScoreClient:
 
     async def _teardown_socket(self) -> None:
         websocket, self.websocket = self.websocket, None
+        self._plugin_version = None
         if websocket is not None:
             try:
                 await websocket.close()
@@ -163,6 +187,17 @@ class pingAction(TypedDict):
 class getScoreAction(TypedDict):
     action: Literal["getScore"]
     params: Dict[str, Any]
+
+
+class getScoreRangeParams(TypedDict):
+    staff: int
+    startMeasure: int
+    endMeasure: NotRequired[int]
+
+
+class getScoreRangeAction(TypedDict):
+    action: Literal["getScoreRange"]
+    params: getScoreRangeParams
 
 
 class getScoreMetadataAction(TypedDict):
@@ -616,6 +651,7 @@ class nestedSequenceParams(TypedDict):
     # Nested actions are checked by the plugin's same dispatcher; avoid a
     # recursive local forward reference on GraalPy.
     sequence: List[Dict[str, Any]]
+    includeScore: NotRequired[bool]
 
 
 class nestedSequenceAction(TypedDict):
@@ -627,7 +663,7 @@ class nestedSequenceAction(TypedDict):
 # TypeAliasType schema path crashes under GraalPy, and the plain union is
 # equivalent for schema generation.
 ActionSequence = List[
-    pingAction | getScoreAction | getScoreMetadataAction | syncStateAction
+    pingAction | getScoreAction | getScoreRangeAction | getScoreMetadataAction | syncStateAction
     | getCursorInfoAction | goToMeasureAction | goToBeginningOfScoreAction
     | goToFinalMeasureAction | nextElementAction | prevElementAction
     | nextStaffAction | prevStaffAction | selectCurrentMeasureAction
@@ -644,16 +680,76 @@ ActionSequence = List[
     | extractVoiceAction | copyLyricsAction | copyKeySignaturesAction | nestedSequenceAction]
 
 
-class MuseScoreMCP:
-    """The MCP side of the bridge: seven tools, three doc resources.
+# Publish a compact batch schema; retain per-action validation and expose the
+# detailed contracts on demand instead of loading 50 alternatives into context.
+ACTION_ADAPTERS = {
+    get_args(action.__annotations__["action"])[0]: TypeAdapter(action)
+    for action in get_args(get_args(ActionSequence)[0])
+}
+ActionName = Literal[tuple(ACTION_ADAPTERS)]
 
-    Only connection handling, score reads and ``process_sequence`` /
-    ``run_qml`` are separate tools; every finer-grained operation is one
-    documented action sent through ``process_sequence``.
+
+class SequenceStep(TypedDict):
+    action: ActionName
+    params: Dict[str, Any]
+
+
+def validate_sequence(sequence: list, depth: int = 0) -> list:
+    if depth >= 32:
+        raise ValueError("Nested sequence depth exceeds 32")
+    validated = []
+    for index, entry in enumerate(sequence):
+        try:
+            action = entry["action"]
+            if action not in ACTION_ADAPTERS:
+                raise ValueError(f"Unknown action: {action}")
+            item = ACTION_ADAPTERS[action].validate_python(entry)
+            if action == "processSequence":
+                item["params"]["sequence"] = validate_sequence(item["params"]["sequence"], depth + 1)
+            validated.append(item)
+        except (KeyError, TypeError, ValueError) as error:
+            raise ValueError(f"sequence[{index}]: {error}") from error
+    return validated
+
+
+def action_failed(value: Any) -> bool:
+    """Recognize both current and older plugin error envelopes."""
+    if not isinstance(value, dict):
+        return False
+    return ("error" in value or value.get("status") == "error"
+            or value.get("success") is False or value.get("outcomeUnknown") is True
+            or any(action_failed(item) for item in value.get("results", [])))
+
+
+def tool_reply(reply: dict) -> CallToolResult:
+    """Preserve machine-readable failure receipts while setting MCP isError."""
+    # Inspect the wire envelope and its action receipt, not arbitrary data
+    # returned by run_qml inside that receipt's own `result` property.
+    failed = action_failed(reply) or action_failed(reply.get("result"))
+    if failed:
+        reply = {**reply, "status": "error"}
+    return CallToolResult(isError=failed, structuredContent=reply,
+                          content=[TextContent(type="text", text=json.dumps(reply, ensure_ascii=False,
+                                                                            separators=(",", ":")))])
+
+
+class MuseScoreMCP:
+    """MCP tools, compact batches and documentation resources.
+
+    Named editing tools and advanced ``processSequence`` batches share the
+    plugin dispatcher; local documentation tools need no live connection.
     """
 
     def __init__(self, app_name: str = "MuseScore Assistant"):
-        self.mcp = FastMCP(app_name)
+        self.mcp = FastMCP(app_name, instructions=(
+            "Read read_documentation(topic='cantai') before creating Cantai vocal copies. "
+            "Prefer the named editing tools; processSequence is an advanced batch interface. "
+            "Named tool staff/voice indices are 0-based (legacy setVoicePlayback uses 1-4). "
+            "Re-read get_score_metadata after inserting "
+            "or moving staves. Sequence failures do not undo earlier completed steps: "
+            "inspect results/completedCount before retrying. Use get_score only when the "
+            "full score is needed. Cantai does not require run_qml. Naming and Cantai sound "
+            "assignment are separate offline CLI steps described in the recipe."))
         host, port, timeout = _environment_settings()
         self.client = MuseScoreClient(host, port, timeout)
         self.register_tools()
@@ -662,13 +758,17 @@ class MuseScoreMCP:
     def register_tools(self) -> None:
         bridge = self.client
 
-        @self.mcp.tool()
-        async def connect_to_musescore() -> Dict[str, Any]:
-            """Open the WebSocket to the MuseScore plugin; returns {"success": bool}."""
-            return {"success": await bridge.connect()}
+        async def send(action, params=None):
+            required = __version__ if action in {"processSequence", "runCode", "getScoreRange"} else None
+            return tool_reply(await bridge.send_command(action, params, required_plugin_version=required))
 
         @self.mcp.tool()
-        async def ping_musescore() -> Dict[str, Any]:
+        async def connect_to_musescore() -> CallToolResult:
+            """Open the WebSocket to the MuseScore plugin; returns {"success": bool}."""
+            return tool_reply({"success": await bridge.connect()})
+
+        @self.mcp.tool()
+        async def ping_musescore() -> CallToolResult:
             """Ping the MuseScore WebSocket API to check the connection.
 
             Also performs a version handshake: the response carries the
@@ -681,36 +781,53 @@ class MuseScoreMCP:
             if isinstance(result, dict) and result.get("status") == "success":
                 result["serverVersion"] = __version__
                 result["versionsMatch"] = (result.get("pluginVersion") == __version__)
-            return result
+            return tool_reply(result)
 
-        @self.mcp.tool()
-        async def get_score() -> Dict[str, Any]:
-            """Get the full score analysis (metadata, all measures, staves, notes, harmonies)."""
-            return await bridge.send_command("getScore")
+        @self.mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False))
+        async def get_score() -> CallToolResult:
+            """Read ALL measures/staves/notes/harmonies. Prefer get_score_range for focused inspection."""
+            return await send("getScore")
 
-        @self.mcp.tool()
-        async def get_score_metadata() -> Dict[str, Any]:
+        @self.mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False))
+        async def get_score_metadata() -> CallToolResult:
             """Get score metadata only (title, composer, measures, staves, time/key signatures)."""
-            return await bridge.send_command("getScoreMetadata")
+            return await send("getScoreMetadata")
+
+        @self.mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False))
+        async def get_cursor_info(verbose: bool = False) -> CallToolResult:
+            """Get cursor position and selection. Set verbose=true to include the full score."""
+            return await send("getCursorInfo", {"verbose": verbose})
 
         @self.mcp.tool()
-        async def get_cursor_info() -> Dict[str, Any]:
-            """Get the current cursor position, the selection and a score summary."""
-            return await bridge.send_command("getCursorInfo")
-
-        @self.mcp.tool()
-        async def processSequence(sequence: ActionSequence) -> Dict[str, Any]:
+        async def processSequence(sequence: List[SequenceStep], includeScore: bool = False) -> CallToolResult:
             """Process a sequence of documented plugin actions.
 
-            Each entry is {action, params}; the available actions, their
-            parameters and return shapes are specified in docs/ACTIONS.md.
-            Sequences may nest one level (a processSequence action inside a
-            sequence); edit actions are wrapped and rolled back per action.
+            Prefer named tools for ordinary edits. Each entry is {action, params};
+            use get_action_schema(action) for its precise parameter schema.
+            The entire request is validated before dispatch. Execution stops on
+            the first error; earlier completed actions remain applied (NOT an
+            atomic transaction). Inspect results/completedCount/failedIndex before
+            retrying. Responses are compact; includeScore=true explicitly requests
+            a full final score. Nested sequences have a maximum depth of 32.
             """
-            return await bridge.send_command("processSequence", {"sequence": sequence})
+            try:
+                validated = validate_sequence(sequence)
+            except ValueError as error:
+                return tool_reply({"error": str(error), "completedCount": 0,
+                                   "dispatched": False})
+            return await send("processSequence", {"sequence": validated, "includeScore": includeScore})
+
+        @self.mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False))
+        async def get_action_schema(action: ActionName) -> Dict[str, Any]:
+            """Read the precise input schema for one advanced processSequence action.
+
+            For behavioral conventions and examples also read_documentation(topic='actions').
+            This tool is local and does not connect to MuseScore.
+            """
+            return {"action": action, "inputSchema": ACTION_ADAPTERS[action].json_schema()}
 
         @self.mcp.tool()
-        async def run_qml(code: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        async def run_qml(code: str, params: Optional[Dict[str, Any]] = None) -> CallToolResult:
             """Execute QML/JavaScript code inside the MuseScore plugin and return its result.
 
             For complex score tasks that would otherwise need many round trips.
@@ -734,7 +851,10 @@ class MuseScoreMCP:
             and known pitfalls. Requires the plugin property allowEval: true;
             otherwise returns an error explaining how to enable it.
             """
-            return await bridge.send_command("runCode", {"code": code, "params": params or {}})
+            return await send("runCode", {"code": code, "params": params or {}})
+
+        from .agent_tools import register_agent_tools
+        register_agent_tools(self.mcp, send)
 
     def register_resources(self) -> None:
         """Serve the bundled docs over MCP so agents can read them
@@ -742,7 +862,7 @@ class MuseScoreMCP:
 
         @self.mcp.resource("docs://agent-cookbook")
         def agent_cookbook() -> str:
-            """run_qml reference: contract, ctx facade, known pitfalls, worked examples."""
+            """Agent recipes including Cantai vocal copies, plus the run_qml reference."""
             return assets.read_doc("AGENT-COOKBOOK.md")
 
         @self.mcp.resource("docs://actions")

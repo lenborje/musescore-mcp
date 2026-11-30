@@ -739,6 +739,79 @@ check('instrument changes (the instrument sense of "system") are listed, placed,
     assert.deepEqual(plain(c.getInstrumentChanges({staff:1}).instrumentChanges).map(e=>e.tick),[480]);
     assert.deepEqual(plain(c.getInstrumentChanges({staff:0}).instrumentChanges),[]);
 });
+check('sequences stop on returned errors, preserve earlier edits and report progress', () => {
+    const f=fixture(), c=f.c;
+    const before=c.getScoreMetadata({}).metadata.numMeasures;
+    const r=c.processSequence({sequence:[
+        {action:'appendMeasure',params:{count:1}},
+        {action:'goToMeasure',params:{measure:999}},
+        {action:'appendMeasure',params:{count:3}}]});
+    assert.equal(r.success,false);
+    assert.equal(r.completedCount,1);
+    assert.equal(r.failedIndex,1);
+    assert.equal(r.skippedCount,1);
+    assert.equal(r.sequenceRolledBack,false);
+    assert.equal(r.results.length,2);
+    assert.equal(c.getScoreMetadata({}).metadata.numMeasures,before+1);
+    c.undo();
+    assert.equal(c.getScoreMetadata({}).metadata.numMeasures,before);
+});
+check('thrown and nested action failures retain receipts and skip dependent actions', () => {
+    const {c}=fixture();
+    const thrown=c.processSequence({sequence:[{action:'ping',params:{}},
+        {action:'getHarmonies',params:{staff:-1}},{action:'appendMeasure',params:{count:1}}]});
+    assert.equal(thrown.success,false);
+    assert.deepEqual(plain(thrown.results.slice(0,1)),['pong']);
+    assert(thrown.results[1].error);
+    assert.equal(thrown.failedIndex,1);
+    const nested=c.processSequence({sequence:[{action:'processSequence',params:{sequence:[
+        {action:'goToMeasure',params:{measure:999}}, {action:'appendMeasure',params:{count:1}}]}},
+        {action:'appendMeasure',params:{count:1}}]});
+    assert.equal(nested.success,false);
+    assert.equal(nested.results[0].failedIndex,0);
+    assert.equal(nested.skippedCount,1);
+    assert.equal(c.getScoreMetadata({}).metadata.numMeasures,4);
+});
+check('compact batches never construct score summaries, even in navigation results', () => {
+    const {c}=fixture();
+    const summary=c.getScoreSummary;
+    c.getScoreSummary=()=>{throw new Error('unexpected full summary');};
+    const r=c.processSequence({sequence:[{action:'goToMeasure',params:{measure:2}},
+        {action:'goToBeginningOfScore',params:{}},{action:'ping',params:{}}]});
+    assert.equal(r.success,true);
+    assert(!('currentScore' in r));
+    assert(!('elements' in r.currentSelection));
+    assert(!JSON.stringify(r).includes('unexpected full summary'));
+    c.getScoreSummary=summary;
+    const full=c.processSequence({sequence:[{action:'ping',params:{}}],includeScore:true});
+    assert.deepEqual(plain(full.currentScore),plain(summary()));
+    assert.equal(c.root.summarySuppression,0);
+    assert.equal(c.root.sequenceDepth,0);
+});
+check('failed final read-back reports completed edits and releases sequence state', () => {
+    const {c}=fixture();
+    c.getScoreSummary=()=>{throw new Error('read-back failed');};
+    const r=c.processSequence({sequence:[{action:'appendMeasure',params:{count:1}}],includeScore:true});
+    assert.equal(r.success,false);
+    assert.equal(r.completedCount,1);
+    assert(r.readbackError);
+    assert.equal(c.getScoreMetadata({}).metadata.numMeasures,5);
+    assert.equal(c.root.sequenceDepth,0);
+    assert.equal(c.root.summarySuppression,0);
+    assert.equal(c.processSequence({sequence:[{action:'ping',params:{}}]}).success,true);
+});
+check('navigation boundary failures stop sequences and set the wire error status', () => {
+    const {c}=fixture();
+    const r=c.processSequence({sequence:[{action:'prevElement',params:{}},
+        {action:'appendMeasure',params:{count:1}}]});
+    assert.equal(r.success,false);
+    assert.equal(r.failedIndex,0);
+    assert.equal(c.getScoreMetadata({}).metadata.numMeasures,4);
+    let reply;
+    c.api.websocketserver={send(_id,text){reply=JSON.parse(text);}};
+    c.processMessage(JSON.stringify({action:'goToMeasure',params:{measure:999}}),1);
+    assert.equal(reply.status,'error');
+});
 console.log(`${checks}/${checks} plugin regression checks passed`);
 }
 

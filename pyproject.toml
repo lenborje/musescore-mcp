@@ -4,14 +4,14 @@ build-backend = "hatchling.build"
 
 [project]
 name = "musescore-mcp"
-version = "1.0.2"
+version = "1.1.0"
 description = "MCP server bridging AI agents to MuseScore Studio 4 (pure WebSocket bridge to a MuseScore plugin)"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.12"
 dependencies = [
-    "mcp>=1.2.0,<2",  # pinned: mcp 2.x renames FastMCP - do not remove the pin
+    "mcp>=1.26,<2",  # pinned: mcp 2.x renames FastMCP - do not remove the pin
     "websockets>=15.0",
 ]
 authors = [

@@ -19,12 +19,13 @@ MuseScore {
     menuPath: "Plugins.MuseScore API Server"
     requiresScore: false
     description: "Exposes MuseScore API via WebSocket"
-    version: "1.0.2"
+    version: "1.1.0"
 
     // Handshake value: the Python server compares it with its own version
     // in the ping reply and flags a mismatch (fix: musescore-mcp
     // install-plugin, then restart MuseScore and relaunch the plugin).
-    property string pluginVersion: "1.0.2"
+    property string pluginVersion: "1.1.0"
+    property int summarySuppression: 0
 
     // If set at install time, the runCode action can execute arbitrary
     // JavaScript in-process (musescore-mcp install-plugin --allow-eval).
@@ -212,17 +213,25 @@ MuseScore {
 
     function positionResult(params, message) {
         var summary = null;
-        if (!(params && (params.verbose === false || params.verbose === "false"))) {
+        if (!root.summarySuppression && !(params && (params.verbose === false || params.verbose === "false"))) {
             try { summary = getScoreSummary(); }
             catch (e) { summary = {error: "Score summary failed: " + e.toString()}; }
         }
         return {success: true, message: message || "Selection updated",
-            currentSelection: selectionState, currentScore: summary};
+            currentSelection: selectionResponse(params && (params.verbose === false || params.verbose === "false")), currentScore: summary};
+    }
+
+    // Compact receipts retain position without repeating every selected element.
+    function selectionResponse(compact) {
+        if (!compact && !root.summarySuppression) return selectionState;
+        return {startTick: selectionState.startTick, endTick: selectionState.endTick,
+            startStaff: selectionState.startStaff, endStaff: selectionState.endStaff,
+            voice: selectionState.voice, elementCount: (selectionState.elements || []).length};
     }
 
     function actionFailed(result) {
         if (!result || typeof result !== "object") return false;
-        if (result.error !== undefined || result.status === "error") return true;
+        if (result.error !== undefined || result.status === "error" || result.success === false) return true;
         if (Array.isArray(result.results)) {
             for (var i = 0; i < result.results.length; i++)
                 if (actionFailed(result.results[i])) return true;
@@ -238,7 +247,7 @@ MuseScore {
         try {
             result = processCommand(JSON.parse(message));
             ensureVoiceInSelectionState();
-            api.websocketserver.send(clientId, JSON.stringify({status: "success",
+            api.websocketserver.send(clientId, JSON.stringify({status: actionFailed(result) ? "error" : "success",
                 result: result, pluginVersion: root.pluginVersion}));
         } catch (e) {
             logEvent("Command failed");
@@ -249,14 +258,15 @@ MuseScore {
 
     // Run several actions in order and collect their results. The actions
     // are dispatched through the same router as single requests; on the
-    // first error the remaining queue entries are dropped and the error is
-    // returned alongside the results gathered so far (for compatibility
-    // with the established sequence envelope). Nesting is capped.
+    // first error the remaining entries are skipped. Earlier committed actions
+    // remain applied: this is NOT a transaction across the entire sequence.
     function processSequence(params) {
         if (!curScore) return {error: "No score open"};
         var sequence = params ? params.sequence : null;
         if (!Array.isArray(sequence)) return {error: "sequence must be an array"};
-        var validCommands = ["getScore", "getScoreMetadata", "getHarmonies", "setHarmony",
+        if (params.includeScore !== undefined && typeof params.includeScore !== "boolean")
+            return {error: "includeScore must be a boolean"};
+        var validCommands = ["getScore", "getScoreRange", "getScoreMetadata", "getHarmonies", "setHarmony",
             "addNote", "addRest", "addTuplet", "appendMeasure", "deleteSelection", "getCursorInfo",
             "goToMeasure", "nextElement", "prevElement", "nextStaff", "prevStaff",
             "selectCurrentMeasure", "selectCustomRange", "syncStateToSelection", "processSequence",
@@ -268,25 +278,50 @@ MuseScore {
             "getInstrumentChanges", "setInstrumentChange", "clearVoice", "extractVoice", "copyLyrics", "copyKeySignatures"];
         if (root.sequenceDepth >= 32) return {error: "Nested sequence depth exceeds 32"};
         root.sequenceDepth++;
+        root.summarySuppression = (root.summarySuppression || 0) + 1;
+        var outcome = {success: true, message: "Sequence processed", results: [],
+            completedCount: 0, skippedCount: 0, sequenceRolledBack: false};
+        var i = 0;
         try {
-            var outcome = {success: true, message: "Sequence processed", results: [],
-                currentSelection: null, currentScore: null};
-            for (var i = 0; i < sequence.length; i++) {
+            for (i = 0; i < sequence.length; i++) {
                 var entry = sequence[i];
                 if (!entry || validCommands.indexOf(entry.action) < 0)
                     throw new Error("Invalid command: " + (entry ? entry.action : "null"));
-                outcome.results.push(processCommand(entry));
+                var result = processCommand(entry);
+                outcome.results.push(result);
+                if (actionFailed(result)) {
+                    outcome.success = false;
+                    outcome.error = result.error || result.message || "Action failed";
+                    outcome.failedIndex = i;
+                    outcome.failedAction = entry.action;
+                    outcome.skippedCount = sequence.length - i - 1;
+                    break;
+                }
+                outcome.completedCount++;
             }
-            ensureVoiceInSelectionState();
-            outcome.currentSelection = selectionState;
-            outcome.currentScore = getScoreSummary();
-            return outcome;
         } catch (e) {
-            ensureVoiceInSelectionState();
-            return {error: e.toString(), currentSelection: selectionState};
+            outcome.success = false;
+            outcome.error = e.toString();
+            outcome.results.push({error: outcome.error});
+            outcome.failedIndex = i;
+            outcome.failedAction = sequence[i] ? sequence[i].action : null;
+            outcome.skippedCount = sequence.length - i - 1;
         } finally {
+            // Cleanup must also happen when optional read-back fails after edits.
+            try {
+                ensureVoiceInSelectionState();
+                outcome.currentSelection = selectionResponse();
+                if (params.includeScore === true) outcome.currentScore = getScoreSummary();
+            } catch (readbackError) {
+                outcome.success = false;
+                outcome.readbackError = readbackError.toString();
+                if (!outcome.error) outcome.error = "Read-back failed after sequence execution; inspect before retrying";
+            }
+            root.summarySuppression--;
             root.sequenceDepth--;
         }
+        if (!outcome.success) outcome.message = "Sequence failed; earlier completed actions remain applied. Inspect before retrying.";
+        return outcome;
     }
     
     // Single-request router. All actions validate and run through the same
@@ -313,6 +348,7 @@ MuseScore {
             undo: function() { return undo(); },
 
             getScore: getScore,
+            getScoreRange: getScoreRange,
             getScoreMetadata: getScoreMetadata,
             getHarmonies: getHarmonies,
             setHarmony: setHarmony,
@@ -582,7 +618,7 @@ MuseScore {
         if (!curScore) return {error: "No score open"};
         if (root.commandDepth) {
             ensureVoiceInSelectionState();
-            return {success: true, currentSelection: selectionState};
+            return {success: true, currentSelection: selectionResponse()};
         }
         try {
             var sel = curScore.selection;
@@ -612,7 +648,7 @@ MuseScore {
                     totalDuration: described.durationTicks};
             }
             ensureVoiceInSelectionState();
-            return {success: true, currentSelection: selectionState};
+            return {success: true, currentSelection: selectionResponse()};
         } catch (e) { return {error: e.toString()}; }
     }
 
@@ -946,7 +982,7 @@ MuseScore {
             if (JSON.stringify(before) === JSON.stringify(expected))
                 return {success: true, unchanged: true, message: "Voices have identical content in the range",
                     voice1: v1, voice2: v2, startStaff: staff, endStaff: endStaff, startTick: start, endTick: end,
-                    currentSelection: selectionState, currentScore: getScoreSummary()};
+                    currentSelection: selectionResponse(), currentScore: root.summarySuppression ? null : getScoreSummary()};
             var tail = (Math.min(v1,v2) + 1) + "" + (Math.max(v1,v2) + 1);
             var prefixes = root.swapCodePrefix ? [root.swapCodePrefix] : [];
             ["voice-x", "command://notation/swap-voice-x", "swap-voice-x"].forEach(function(prefix) {
@@ -981,7 +1017,7 @@ MuseScore {
             logEvent("Voice exchange verified: " + working + tail);
             return {success: true, swappedVia: working + tail, voice1: v1, voice2: v2,
                 startStaff: staff, endStaff: endStaff, startTick: start, endTick: end,
-                currentSelection: selectionState, currentScore: getScoreSummary()};
+                currentSelection: selectionResponse(), currentScore: root.summarySuppression ? null : getScoreSummary()};
         } catch (e) { return {error: e.toString()}; }
     }
 
@@ -1090,7 +1126,7 @@ MuseScore {
             var target = selectionState.startStaff + direction;
             if (target < 0 || target >= curScore.nstaves)
                 return {success: false, message: boundaryMessage,
-                    currentSelection: selectionState};
+                    currentSelection: selectionResponse()};
             var start = selectionState.startTick;
             var end = Math.min(scoreEndTick(), selectionState.endTick || start + 1);
             setSelection(start, end, target, target + 1, root.currentVoice);
@@ -1125,7 +1161,7 @@ MuseScore {
             if (target < 0 || target >= positions.length)
                 return {success: false,
                     message: direction > 0 ? "End of score reached" : "Beginning of score reached",
-                    currentSelection: selectionState};
+                    currentSelection: selectionResponse()};
             var reached = positions[target];
             setSelection(reached.tick,
                 Math.min(scoreEndTick(), reached.tick + Math.max(1, reached.length)),
@@ -1254,7 +1290,7 @@ MuseScore {
     function goToBeginningOfScore(params) {
         var message = initCursorState();
         return {success: true, message: message,
-            currentSelection: selectionState, currentScore: getScoreSummary()};
+            currentSelection: selectionResponse(), currentScore: root.summarySuppression ? null : getScoreSummary()};
     }
 
     // Select the last measure of the score (also re-voicing via goToMeasure).
@@ -1666,24 +1702,41 @@ MuseScore {
     // voice bucketed per measure, plus harmony annotations per measure.
     // Empty voices never shift a measure's boundaries; the summary reads
     // the same regardless of the active voice.
-    function getScoreSummary() {
+    function getScoreSummary(scope) {
         requireScore();
         var meta = getScoreMetadata({});
         if (actionFailed(meta)) throw new Error(meta.error);
         var score = meta.metadata;
+        var firstStaff = 0, lastStaff = curScore.nstaves, firstMeasure = 0;
+        var rangeStart = 0, rangeEnd = scoreEndTick();
+        if (scope) {
+            firstStaff = integer(scope.staff, "staff", 0, curScore.nstaves - 1);
+            lastStaff = firstStaff + 1;
+            var startMeasure = integer(scope.startMeasure, "startMeasure (1-based)", 1, score.measures.length);
+            var endMeasure = scope.endMeasure === undefined ? startMeasure :
+                integer(scope.endMeasure, "endMeasure (inclusive)", startMeasure, score.measures.length);
+            if (endMeasure - startMeasure >= 16) throw new Error("Read at most 16 measures per range");
+            firstMeasure = startMeasure - 1;
+            score.measures = score.measures.slice(firstMeasure, endMeasure);
+            score.staves = score.staves.slice(firstStaff, lastStaff);
+            rangeStart = score.measures[0].startTick;
+            rangeEnd = score.measures[score.measures.length - 1].endTick;
+            score.scope = {staff: firstStaff, startMeasure: startMeasure, endMeasure: endMeasure,
+                startTick: rangeStart, endTick: rangeEnd};
+        }
         var boundaries = score.measures.map(function(m) { return m.startTick; });
         for (var mi = 0; mi < score.measures.length; mi++) {
             score.measures[mi].numElements = 0;
             score.measures[mi].harmonies = [];
             score.measures[mi].elements = {};
-            for (var bucket = 0; bucket < curScore.nstaves; bucket++)
+            for (var bucket = firstStaff; bucket < lastStaff; bucket++)
                 score.measures[mi].elements["staff" + bucket] = [];
         }
-        for (var stave = 0; stave < curScore.nstaves; stave++) {
+        for (var stave = firstStaff; stave < lastStaff; stave++) {
             for (var lane = 0; lane < 4; lane++) {
                 var walker = readCursor(stave, lane);
-                while (walker.segment) {
-                    if (walker.element) {
+                while (walker.segment && walker.tick < rangeEnd) {
+                    if (walker.element && walker.tick >= rangeStart) {
                         var idx = measureIndexForTick(boundaries, walker.tick);
                         if (idx < 0 || idx >= score.measures.length)
                             throw new Error("Element outside measure boundaries");
@@ -1698,9 +1751,9 @@ MuseScore {
                 }
             }
         }
-        var harmonies = getHarmonies({}).harmonies;
+        var harmonies = getHarmonies(scope ? {staff: firstStaff, startTick: rangeStart, endTick: rangeEnd} : {}).harmonies;
         for (var hi = 0; hi < harmonies.length; hi++) {
-            var target = harmonies[hi].measure - 1;
+            var target = harmonies[hi].measure - 1 - firstMeasure;
             if (target >= 0 && target < score.measures.length)
                 score.measures[target].harmonies.push(harmonies[hi]);
         }
@@ -1713,6 +1766,12 @@ MuseScore {
         if (!curScore) return {error: "No score open"};
         try {
             return {success: true, analysis: getScoreSummary()};
+        } catch (e) { return {error: e.toString()}; }
+    }
+
+    function getScoreRange(params) {
+        try {
+            return {success: true, analysis: getScoreSummary(params || {})};
         } catch (e) { return {error: e.toString()}; }
     }
 

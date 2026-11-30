@@ -28,7 +28,8 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
                     else:
                         await asyncio.sleep(.005)
                     data = "x" * 1_200_000 if action == "large" else action
-                    await ws.send(json.dumps({"status": "success", "result": data}))
+                    await ws.send(json.dumps({"status": "success", "result": "pong" if action == "ping" else data,
+                                              "pluginVersion": getattr(self, "plugin_version", "1.1.0")}))
             except websockets.ConnectionClosed:
                 pass
 
@@ -94,3 +95,20 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         with self.assertLogs("MuseScoreMCP", level="INFO") as captured:
             await self.client.send_command("runCode", {"code": secret, "params": {"secret": secret}})
         self.assertNotIn(secret, "\n".join(captured.output))
+
+    async def test_version_mismatch_rejects_edit_before_dispatch(self):
+        self.plugin_version = "1.0.2"
+        reply = await self.client.send_command("edit", required_plugin_version="1.1.0")
+        self.assertFalse(reply["dispatched"])
+        self.assertEqual(reply["completedCount"], 0)
+        self.assertEqual(self.received, ["ping"])
+
+    async def test_version_is_verified_again_after_reconnect(self):
+        await self.client.send_command("edit", required_plugin_version="1.1.0")
+        await self.client.send_command("again", required_plugin_version="1.1.0")
+        self.assertEqual(self.received, ["ping", "edit", "again"])
+        await self.client.close()
+        self.plugin_version = "1.0.2"
+        reply = await self.client.send_command("edit", required_plugin_version="1.1.0")
+        self.assertFalse(reply["dispatched"])
+        self.assertEqual(self.received, ["ping", "edit", "again", "ping"])

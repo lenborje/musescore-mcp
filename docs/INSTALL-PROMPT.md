@@ -68,7 +68,7 @@ For uv/pipx installs, check:
 musescore-mcp doctor
 ```
 
-It must report seven MCP tools and no `[FAIL]` lines. A missing-plugin
+It must report 23 MCP tools and no `[FAIL]` lines. A missing-plugin
 warning and an unreachable live-plugin message are expected before step 2.
 An exit status of zero checks the Python setup; it does not prove a live
 MuseScore connection. Complete step 4 too.

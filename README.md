@@ -31,7 +31,40 @@ MCP client, the Python server and the QML plugin - no file exports, no
 MusicXML round trips, no analysis libraries in the server.
 
 - `docs/ACTIONS.md` - the complete action reference
-- `docs/AGENT-COOKBOOK.md` - writing `run_qml` code, with worked examples
+- `docs/AGENT-COOKBOOK.md` - agent workflows, Cantai vocal copies and the `run_qml` reference
+
+## Agent interface (1.1)
+
+Start Cantai preparation with `read_documentation(topic="cantai")` and follow
+`next_offset` until null before editing. This ordinary tool works even in hosts
+that do not expose MCP resources. The recipe uses named editing tools and does
+not require `run_qml`; naming and sound assignments remain offline CLI steps.
+
+Common tools include `get_voices`, `get_lyrics`, `get_mixer_info`, `insert_staff`,
+`copy_range`, `copy_key_signatures`, `swap_voices`, `extract_voice`, `clear_voice`,
+`copy_lyrics`, `transform_lyrics`, `set_staff_visible`, and `set_staff_mute`.
+These tools have small schemas with snake_case parameters. After every staff
+insertion or move, read `get_score_metadata` again before using staff indices.
+Read `get_score_range(staff=0, start_measure=1, end_measure=4)` for focused note
+inspection (one staff, up to 16 measures); `get_score` explicitly reads everything.
+
+Advanced `processSequence` batches publish a compact schema. Retrieve detailed
+parameters with `get_action_schema(action="...")`; existing camelCase action
+names and parameters remain supported. All parameters are validated before
+dispatch. Runtime failures stop the batch and set MCP `isError: true`.
+Failure receipts retain `results`, `completedCount`, zero-based `failedIndex`,
+`failedAction`, and `skippedCount`. **Earlier completed actions remain applied**;
+inspect the receipt and score before retrying. Batches are not atomic transactions.
+
+**Migration from 1.0:** batches now stop on errors and omit the full score by
+default; pass `includeScore: true` when a final full read-back is required.
+Navigation results inside batches also omit full summaries and selected-element
+arrays. `get_cursor_info` defaults to `verbose=false`. Update both the Python
+server and installed plugin, fully restart MuseScore, and reconnect the MCP host
+to refresh its tool list. Batch edits, `run_qml` and range reads require a matching
+plugin version; a mismatch is rejected before dispatch. Version verification is
+repeated after reconnecting. Ordinary score reads and ping remain available for
+diagnosis.
 
 ## Limitations
 
@@ -150,7 +183,7 @@ terminal, then check:
 musescore-mcp --version
 ```
 
-For this version, the output should be `musescore-mcp 1.0.2`.
+For this version, the output should be `musescore-mcp 1.1.0`.
 
 ### 3. Install the MuseScore plugin
 
@@ -278,7 +311,7 @@ musescore-mcp doctor
 ```
 
 If you used `--plugin-dir` during installation, pass the same argument to
-doctor. It should report seven MCP tools, the matching installed plugin
+doctor. It should report 23 MCP tools, the matching installed plugin
 version and a reachable live plugin. An unreachable plugin is informational
 and does not cause a nonzero exit status; the live-plugin line must confirm
 connectivity before proceeding.
