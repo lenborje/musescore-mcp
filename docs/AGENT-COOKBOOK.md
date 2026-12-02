@@ -401,6 +401,16 @@ the accompaniment enabled. Read `getMixerInfo` and metadata back to
 verify visibility and playback flags. Playback flags are not undoable:
 retain their original values for explicit restoration.
 
+**Staff playback flags are not the Mixer Mute button.** `setStaffMute`
+changes `playbackVoice1-4`, not the audio track's `soloMuteState.mute`.
+On the 2026-12-02 Advent run, both original choir staves had all playback
+flags disabled, but Women and Men were still not muted in the Mixer; the
+user corrected and saved their Mixer Mute states. Explicitly mute the
+original choir tracks in the Mixer before the final save, leaving copies
+and accompaniment unmuted. Verify the saved `audiosettings.json` track
+states by actual part ID. `getMixerInfo` channel mute values do not prove
+the audio track's Mixer Mute state.
+
 ### 5. Name copy parts offline, numbering only duplicates
 
 Count the selected copy parts by voice class in their planned top-to-bottom
@@ -412,6 +422,14 @@ order, not the order in which IDs were passed on the command line.
 MuseScore 4.7's Part/Instrument name properties are read-only in the live
 plugin API. Save the score and close it before doing this offline step,
 which needs no `run_qml`:
+
+Use MuseScore's normal **Save As** for this save. Do not call
+`writeScore(..., "mscz")` inside `run_qml`: on the 2026-12-02 native run it
+created an empty file, showed a save error and MuseScore crashed when the
+error dialog was dismissed. No musical edits had been made at that point;
+session recovery restored the score. A verified filesystem copy of the
+existing original was used as backup, and the prepared result was saved
+successfully through the normal GUI.
 
 ```sh
 musescore-mcp set-mixer-sound SCORE.mscz --list
@@ -453,6 +471,20 @@ confirm the sound audibly; the historical soprano UID remains unverified.
 This offline CLI stage also requires no `run_qml`.
 
 ### Verification and operational limits
+
+- Native 1.1.0 workflow passed on Advent (2026-12-02): eight hidden
+  copies, native copy/key-signature actions, voice normalization/extraction,
+  secondary-voice cleanup and shared lyrics. Original notes and text were
+  unchanged. Whole-syllable Swedish pronunciation remapping changed only
+  copy lyric text; pitches, spelling, durations, ties, verse numbers and
+  melisma lengths were checked. Offline naming and Cantai assignment
+  preserved notation and unrelated audio settings. The user confirmed the
+  result looked and sounded good, then manually muted Women/Men in the
+  Mixer and saved. This remaining manual step is required above; automatic
+  Mixer Mute control is not implemented.
+- Cantai's installed instrument registry confirmed Ottetto choir UIDs
+  Sopranos 50352, Altos 50353, Tenors 50354 and Basses 50355. This verifies
+  the previously unverified soprano UID for that installation.
 
 - Native action dispatch passed on `Advent` (2026-11-27): all eight
   hidden targets were created using only ordinary MCP actions, without
