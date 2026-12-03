@@ -189,6 +189,11 @@ class getScoreAction(TypedDict):
     params: Dict[str, Any]
 
 
+class getScoreSnapshotAction(TypedDict):
+    action: Literal["getScoreSnapshot"]
+    params: Dict[str, Any]
+
+
 class getScoreRangeParams(TypedDict):
     staff: int
     startMeasure: int
@@ -681,7 +686,7 @@ class nestedSequenceAction(TypedDict):
 # TypeAliasType schema path crashes under GraalPy, and the plain union is
 # equivalent for schema generation.
 ActionSequence = List[
-    pingAction | getScoreAction | getScoreRangeAction | getScoreMetadataAction | syncStateAction
+    pingAction | getScoreAction | getScoreSnapshotAction | getScoreRangeAction | getScoreMetadataAction | syncStateAction
     | getCursorInfoAction | goToMeasureAction | goToBeginningOfScoreAction
     | goToFinalMeasureAction | nextElementAction | prevElementAction
     | nextStaffAction | prevStaffAction | selectCurrentMeasureAction
@@ -789,7 +794,7 @@ class MuseScoreMCP:
         bridge = self.client
 
         async def send(action, params=None):
-            required = __version__ if action in {"processSequence", "runCode", "getScoreRange"} else None
+            required = __version__ if action in {"processSequence", "runCode", "getScoreRange", "getScoreSnapshot"} else None
             return tool_reply(await bridge.send_command(action, params, required_plugin_version=required))
 
         @self.mcp.tool()
@@ -822,6 +827,34 @@ class MuseScoreMCP:
         async def get_score_metadata() -> CallToolResult:
             """Get score metadata only (title, composer, measures, staves, time/key signatures)."""
             return await send("getScoreMetadata")
+
+        @self.mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False))
+        async def export_score_snapshot(path: str) -> CallToolResult:
+            """Write Score Snapshot 0.1 JSON to an explicit NEW local path for music21-mcp.
+
+            Reads the open score without modifying or saving it. Writes the artifact
+            in Python, never via writeScore. Existing files are refused. Pass returned
+            path directly to music21-mcp.document_open_snapshot; do not rewrite notes.
+            Returns only a receipt with checksum, pitch_basis, coverage and warnings.
+            Sounding pitches only; keys, clefs and instrument transposition are not
+            transferred yet. Grace/cross-staff/percussion/tuned notes are rejected.
+            Initial limits: 10000 events and 2 Mi JS characters. The content digest
+            is NOT a live revision guard. Requires the matching installed plugin.
+            """
+            from .snapshot_transfer import write_snapshot
+
+            result = await send("getScoreSnapshot")
+            if result.isError:
+                return result
+            try:
+                raw = result.structuredContent["result"]["snapshot"]
+                return tool_reply(write_snapshot(path, raw))
+            except FileExistsError:
+                return tool_reply({"error": "Snapshot destination already exists; choose a new path"})
+            except OSError:
+                return tool_reply({"error": "Cannot write snapshot to the requested local path"})
+            except (ValueError, KeyError, TypeError):
+                return tool_reply({"error": "Plugin returned an invalid or unsupported snapshot"})
 
         @self.mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False))
         async def get_cursor_info(verbose: bool = False) -> CallToolResult:

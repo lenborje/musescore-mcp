@@ -33,7 +33,19 @@ MusicXML round trips, no analysis libraries in the server.
 - `docs/ACTIONS.md` - the complete action reference
 - `docs/AGENT-COOKBOOK.md` - agent workflows, Cantai vocal copies and the `run_qml` reference
 
-## Agent interface (1.2)
+## Agent interface (1.3)
+
+Version 1.3.0 adds `export_score_snapshot(path=...)` for read-only integration
+with music21-mcp 0.2.0. It writes a new local Score Snapshot 0.1 JSON artifact
+in Python without saving or modifying the open score. Pass the receipt's
+path to music21-mcp's `document_open_snapshot`; use `document_events` to read
+absolute rational timing, chord tones, lyrics and source references. Inspect
+coverage and pitch basis: native snapshots use concert/sounding pitch and
+do not yet transfer keys, clefs or instrument transposition. Existing files
+are never overwritten. The checksum is not a guard against later live edits.
+See [the integration reference](docs/ACTIONS.md#score-snapshot-01-read-integration).
+The new exporter has offline regression coverage; native MuseScore validation
+is still required before considering the integration live-verified.
 
 Version 1.2.0 adds exhaustive divisi discovery and a read-only vocal-copy
 coverage check, while retaining score-independent guidance. For score work,
@@ -215,7 +227,7 @@ terminal, then check:
 musescore-mcp --version
 ```
 
-For this version, the output should be `musescore-mcp 1.2.0`.
+For this version, the output should be `musescore-mcp 1.3.0`.
 
 ### 3. Install the MuseScore plugin
 
@@ -343,7 +355,7 @@ musescore-mcp doctor
 ```
 
 If you used `--plugin-dir` during installation, pass the same argument to
-doctor. It should report 24 MCP tools, the matching installed plugin
+doctor. It should report 25 MCP tools, the matching installed plugin
 version and a reachable live plugin. An unreachable plugin is informational
 and does not cause a nonzero exit status; the live-plugin line must confirm
 connectivity before proceeding.

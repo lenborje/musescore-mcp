@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import shutil
 import sys
+import tempfile
 import unittest
 
 from mcp import ClientSession, StdioServerParameters
@@ -93,7 +94,7 @@ class MCPBridgeTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_schema_matches_plugin_and_documents_are_readable(self):
         tools = (await self.session.list_tools()).tools
-        self.assertEqual(len(tools), 24)
+        self.assertEqual(len(tools), 25)
         schema = next(t.inputSchema for t in tools if t.name == "processSequence")
         names = set(schema["$defs"]["SequenceStep"]["properties"]["action"]["enum"])
         self.assertLess(len(json.dumps(schema)), 2000)
@@ -417,7 +418,7 @@ class MCPBridgeTests(unittest.IsolatedAsyncioTestCase):
         # This checks routing/validation, not native correctness of each API.
         duration = {"numerator": 1, "denominator": 4}
         cases = {
-            "getScore": {}, "getScoreMetadata": {}, "getCursorInfo": {},
+            "getScore": {}, "getScoreSnapshot": {}, "getScoreMetadata": {}, "getCursorInfo": {},
             "getScoreRange": {"staff": 0, "startMeasure": 1, "endMeasure": 2},
             "getVoices": {"staff": 1}, "getHarmonies": {}, "getMixerInfo": {},
             "verifyVocalCopies": {"mappings": [{"srcStaff": 0, "srcVoice": 0, "dstStaves": [1]}]},
@@ -467,6 +468,26 @@ class MCPBridgeTests(unittest.IsolatedAsyncioTestCase):
                 text = " ".join(c.text for c in raw.content)
                 for invalid in ["Unknown command", "Invalid command", "ReferenceError", "TypeError"]:
                     self.assertNotIn(invalid, text)
+
+
+    async def test_snapshot_artifact_uses_python_file_write_without_changing_score(self):
+        from musescore_mcp.score_snapshot import load_snapshot
+
+        before = (await self.call("get_score"))["result"]["analysis"]
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "snapshot.json"
+            receipt = await self.call("export_score_snapshot", {"path": str(path)})
+            snapshot = load_snapshot(path.read_bytes())
+            self.assertEqual(snapshot.snapshot_id, receipt["snapshot_id"])
+            self.assertEqual(receipt["event_count"], 15)
+            self.assertNotIn("events", receipt)
+            self.assertEqual(snapshot.pitch_basis, "sounding")
+            self.assertEqual(snapshot.source.exporter_version, "1.3.0")
+            original = path.read_bytes()
+            await self.call("export_score_snapshot", {"path": str(path)}, expect_error=True)
+            self.assertEqual(path.read_bytes(), original)
+        self.assertEqual((await self.call("get_score"))["result"]["analysis"], before)
+
 
 
 class MCPEvalTests(MCPBridgeTests):

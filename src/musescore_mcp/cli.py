@@ -24,7 +24,7 @@ from . import __version__, assets, set_mixer_sound, name_choir_parts
 from .installation import plugin_dirs
 
 PLUGIN_FILENAME = "musescore-mcp-plugin.qml"
-EXPECTED_TOOLS = 24
+EXPECTED_TOOLS = 25
 
 DOC_ALIASES = {
     "cookbook": "AGENT-COOKBOOK.md",

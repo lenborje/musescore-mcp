@@ -15,6 +15,7 @@ function loadPlugin(globals = {}, overrides = {}) {
         selectionState: {startStaff: 0, endStaff: 1, startTick: 0, endTick: 480, voice: 0, elements: []},
         console: {log() {}}, api: {log: {info() {}}},
         Cursor: {INPUT_STATE_INDEPENDENT: 0, INPUT_STATE_SYNC_WITH_SCORE: 1},
+        Accidental: {NONE:0, SHARP_SHARP:10},
         fraction: (numerator, denominator) => ({numerator, denominator, ticks: 1920 * numerator / denominator}),
         ...globals,
     };

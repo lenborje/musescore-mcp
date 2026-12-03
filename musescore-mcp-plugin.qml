@@ -19,12 +19,12 @@ MuseScore {
     menuPath: "Plugins.MuseScore API Server"
     requiresScore: false
     description: "Exposes MuseScore API via WebSocket"
-    version: "1.2.0"
+    version: "1.3.0"
 
     // Handshake value: the Python server compares it with its own version
     // in the ping reply and flags a mismatch (fix: musescore-mcp
     // install-plugin, then restart MuseScore and relaunch the plugin).
-    property string pluginVersion: "1.2.0"
+    property string pluginVersion: "1.3.0"
     property int summarySuppression: 0
 
     // If set at install time, the runCode action can execute arbitrary
@@ -266,7 +266,7 @@ MuseScore {
         if (!Array.isArray(sequence)) return {error: "sequence must be an array"};
         if (params.includeScore !== undefined && typeof params.includeScore !== "boolean")
             return {error: "includeScore must be a boolean"};
-        var validCommands = ["getScore", "getScoreRange", "getScoreMetadata", "getHarmonies", "setHarmony",
+        var validCommands = ["getScore", "getScoreRange", "getScoreSnapshot", "getScoreMetadata", "getHarmonies", "setHarmony",
             "addNote", "addRest", "addTuplet", "appendMeasure", "deleteSelection", "getCursorInfo",
             "goToMeasure", "nextElement", "prevElement", "nextStaff", "prevStaff",
             "selectCurrentMeasure", "selectCustomRange", "syncStateToSelection", "processSequence",
@@ -350,6 +350,7 @@ MuseScore {
             getScore: getScore,
             getScoreRange: getScoreRange,
             getScoreMetadata: getScoreMetadata,
+            getScoreSnapshot: getScoreSnapshot,
             getHarmonies: getHarmonies,
             setHarmony: setHarmony,
             getVoices: getVoices,
@@ -1859,6 +1860,141 @@ MuseScore {
     // voice bucketed per measure, plus harmony annotations per measure.
     // Empty voices never shift a measure's boundaries; the summary reads
     // the same regardless of the active voice.
+    // Score Snapshot 0.1: exact rational read model, separate from legacy summaries.
+    // Native wrappers never escape; no undo command or writeScore is involved.
+    function snapshotRational(n, d) {
+        integer(n, "fraction numerator", -9007199254740991, 9007199254740991);
+        integer(d, "fraction denominator", 1, 9007199254740991);
+        var a = Math.abs(n), b = d;
+        while (b) { var rest = a % b; a = b; b = rest; }
+        return {numerator: n / (a || 1), denominator: d / (a || 1)};
+    }
+
+    function snapshotFraction(f) {
+        if (!f || f.numerator === undefined || f.denominator === undefined)
+            throw new Error("Exact fraction API required; integer tick fallback is not allowed");
+        return snapshotRational(f.numerator * 4, f.denominator);
+    }
+
+    function snapshotCompare(a, b) {
+        var left = a.numerator * b.denominator, right = b.numerator * a.denominator;
+        integer(left, "fraction product", -9007199254740991, 9007199254740991);
+        integer(right, "fraction product", -9007199254740991, 9007199254740991);
+        return left - right;
+    }
+
+    function getScoreSnapshot(params) {
+        try {
+            requireScore();
+            var out = {format: "score-snapshot", version: "0.1", snapshot_id: "pending",
+                source: {application: "musescore-mcp", exporter_version: root.pluginVersion || "development",
+                    document_id: null, revision: ""},
+                pitch_basis: "sounding", coverage: {
+                    structure: "partial", voices: "complete", timing: "complete", pitches: "complete", spelling: "complete",
+                    ties: "complete", lyrics: "complete", lyric_spans: "complete", tuplets: "complete",
+                    meter: "partial", keys: "unsupported", clefs: "unsupported", transposition: "unknown",
+                    grace_notes: "unsupported", cross_staff: "unsupported", percussion: "unsupported",
+                    microtones: "unsupported", spanners: "unsupported", layout: "unsupported", playback: "unsupported"},
+                warnings: ["Read model only; no live revision guard or edit support.",
+                    "Pitch spelling uses concert tpc1 and sounding MIDI, independent of display mode.",
+                    "Instrument transposition, keys, clefs, spanners, layout and playback are not transferred.",
+                    "Printed measure labels are not transferred; local time signatures are not represented.",
+                    "Grace notes, cross-staff notes, percussion and nonzero tuning are rejected."],
+                parts: [], staves: [], measures: [], events: [], contexts: []};
+            if (curScore.nstaves > 1024) throw new Error("Snapshot exceeds 1024 staves");
+            for (var pi = 0; pi < curScore.parts.length; pi++) {
+                var part = curScore.parts[pi];
+                if (part.hasDrumStaff) throw new Error("Percussion is not supported by Score Snapshot 0.1");
+                out.parts.push({id: "part-" + pi, name: part.partName || "", instrument: part.instrumentId || null});
+                for (var staff = part.startTrack / 4; staff < part.endTrack / 4; staff++)
+                    out.staves.push({id: "staff-" + staff, part_id: "part-" + pi, source_index: staff});
+            }
+            var frames = [], scans = 0;
+            for (var m = curScore.firstMeasure; m; m = m.nextMeasure) {
+                if (++scans > 100000) throw new Error("Snapshot measure limit exceeded");
+                frames.push({onset: snapshotFraction(m.tick), duration: snapshotFraction(m.ticks),
+                    label: null,
+                    meter: m.timesigNominal ? m.timesigNominal.numerator + "/" + m.timesigNominal.denominator : null});
+            }
+            for (var si = 0; si < out.staves.length; si++) {
+                if (frames.length * out.staves.length > 100000)
+                    throw new Error("Snapshot exceeds 100000 staff measures");
+                var s = out.staves[si];
+                for (var fi = 0; fi < frames.length; fi++) {
+                    var frame = frames[fi];
+                    out.measures.push({id: s.id + "-measure-" + fi, staff_id: s.id,
+                        ordinal: fi + 1, label: frame.label, onset: frame.onset,
+                        duration: frame.duration, meter: frame.meter});
+                }
+                for (var voice = 0; voice < 4; voice++) {
+                    var c = readCursor(s.source_index, voice), mi = 0;
+                    while (c.segment) {
+                        if (++scans > 100000) throw new Error("Snapshot traversal exceeds 100000 segments");
+                        var e = c.element;
+                        if (e && (e.name === "Chord" || e.name === "Note" || e.name === "Rest")) {
+                            var onset = snapshotFraction(c.fraction);
+                            if (!c.staff || typeof c.staff.pitchOffset !== "function"
+                                    || typeof c.staff.isDrumStaff !== "function")
+                                throw new Error("Exact staff pitch/percussion API is required");
+                            if (c.staff.pitchOffset(c.fraction))
+                                throw new Error("Active ottavas are not supported");
+                            if (c.staff.isDrumStaff(c.fraction))
+                                throw new Error("Percussion is not supported");
+                            while (mi + 1 < frames.length && snapshotCompare(onset, frames[mi + 1].onset) >= 0) mi++;
+                            if (!frames.length) throw new Error("Event without measure");
+                            if (e.staffMove) throw new Error("Cross-staff notation is not supported");
+                            if (e.noteType || (e.graceNotes && e.graceNotes.length))
+                                throw new Error("Grace notes are not supported");
+                            var eid = "event-" + out.events.length;
+                            var item = {id: eid, staff_id: s.id, measure_id: s.id + "-measure-" + mi,
+                                voice: String(voice), onset: onset, duration: snapshotFraction(e.actualDuration),
+                                notated_duration: snapshotFraction(e.duration), tuplets: [], tones: [], lyrics: []};
+                            var t = e.tuplet, depth = 0;
+                            while (t) {
+                                if (++depth > 16) throw new Error("Tuplet nesting exceeds 16");
+                                item.tuplets.push({actual: t.actualNotes, normal: t.normalNotes});
+                                t = t.tuplet;
+                            }
+                            var notes = e.name === "Rest" ? [] : e.name === "Note" ? [e] : e.notes;
+                            for (var ni = 0; ni < notes.length; ni++) {
+                                var n = notes[ni];
+                                if (n.tuning) throw new Error("Nonzero note tuning is not supported");
+                                var accidentalType = integer(n.accidentalType, "accidental type", 0, 255);
+                                if (accidentalType > Accidental.SHARP_SHARP)
+                                    throw new Error("Microtonal/nonstandard accidentals are not supported");
+                                var tpc = integer(n.tpc1, "concert tpc1", -8, 40);
+                                var spelling = (tpc + 8) % 7;
+                                var alter = Math.floor((tpc + 8) / 7) - 3;
+                                var step = ["F", "C", "G", "D", "A", "E", "B"][spelling];
+                                var natural = [5, 0, 7, 2, 9, 4, 11][spelling];
+                                var octave = (n.pitch - natural - alter) / 12 - 1;
+                                integer(octave, "spelled octave", -2, 10);
+                                item.tones.push({id: eid + "-tone-" + ni, step: step, alter: alter, octave: octave,
+                                    tie_back: !!n.tieBack, tie_forward: !!n.tieForward});
+                            }
+                            for (var li = 0; e.lyrics && li < e.lyrics.length; li++) {
+                                var lyric = e.lyrics[li];
+                                if (typeof lyric.plainText !== "string")
+                                    throw new Error("Plain lyric text is unavailable");
+                                var syllabic = ["single", "begin", "end", "middle"][lyric.syllabic];
+                                if (!syllabic) throw new Error("Unknown lyric syllabic value");
+                                item.lyrics.push({verse: lyric.verse + 1, text: lyric.plainText,
+                                    syllabic: syllabic, span: snapshotFraction(lyric.lyricTicks)});
+                            }
+                            out.events.push(item);
+                            if (out.events.length > 10000) throw new Error("Snapshot exceeds 10000 events");
+                        }
+                        if (!c.next()) break;
+                    }
+                }
+            }
+            // UTF-8 is at most four bytes per JS character: stay below the 16 MiB wire limit.
+            if (JSON.stringify(out).length > 2 * 1024 * 1024)
+                throw new Error("Snapshot exceeds the initial transfer size limit");
+            return {success: true, snapshot: out};
+        } catch (e) { return {error: e.toString()}; }
+    }
+
     function getScoreSummary(scope) {
         requireScore();
         var meta = getScoreMetadata({});

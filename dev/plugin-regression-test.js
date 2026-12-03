@@ -7,6 +7,8 @@ const Element = {CHORD: 1, REST: 2, TIMESIG: 3, KEYSIG: 4, TEMPO_TEXT: 5, HARMON
 const clone = value => JSON.parse(JSON.stringify(value));
 
 function fixture(options = {}) {
+    const nativeFraction = ticks => Object.defineProperties({ticks}, {
+        numerator:{value:ticks},denominator:{value:1920}});
     let state = {
         measures: [480, 1920, 1440, 1920], // pickup, 4/4, 3/4, 4/4
         tracks: {
@@ -36,7 +38,7 @@ function fixture(options = {}) {
     function measures() {
         let tick = 0;
         const table = state.measures.map((length, index) => {
-            const m = {tick:{ticks:tick}, ticks:{ticks:length},
+            const m = {tick:nativeFraction(tick), ticks:nativeFraction(length), no:index+1,noOffset:0,
                 timesigNominal:{numerator:index===2 ? 3 : 4, denominator:4}};
             tick += length;
             return m;
@@ -54,17 +56,25 @@ function fixture(options = {}) {
     function wrap(event, track) {
         if (!event) return null;
         const notes = event.pitches.map((pitch,index) => ({pitch,
+            get tpc1() {return event.concertTpcs ? event.concertTpcs[index]
+                : [14,21,16,23,18,13,20,15,22,17,24,19][pitch % 12];},
+            get tuning() {return event.tuning || 0;},
+            get accidentalType() {return event.accidentalType || 0;},
             get tpc() {return event.tpcs ? event.tpcs[index] : pitch % 12;},
             set tpc(value) {event.tpcs ||= event.pitches.map(p=>p % 12);event.tpcs[index]=value;},
             tieForward:event.tieForward, tieBack:event.tieBack, _event:event, _noteIndex:index}));
         return {name:notes.length ? 'Chord':'Rest', type:notes.length ? Element.CHORD:Element.REST,
             voice:track % 4, staffIdx:Math.floor(track/4), track, notes, _event:event,
-            fraction:{ticks:event.tick}, actualDuration:{ticks:event.duration},
+            fraction:event.onsetFraction || nativeFraction(event.tick),
+            actualDuration:event.actualFraction || nativeFraction(event.duration),
+            duration:nativeFraction(event.notatedTicks ?? event.duration),
+            noteType:event.noteType || 0, staffMove:event.staffMove || 0, graceNotes:event.graceNotes || [],
             durationType:{type:2,dots:0}, tuplet:event.tuplet || null,
             lyrics:(event.lyrics || []).map(lyric=>({
                 get text() {return lyric.text;}, set text(value) {lyric.text=value;},
                 get plainText() {return lyric.plainText ?? lyric.text;},verse:lyric.verse,
-                syllabic:lyric.syllabic,lyricTicks:lyric.lyricTicks})), visible:true};
+                syllabic:lyric.syllabic ?? 0,
+                lyricTicks:lyric.lyricTicks ? nativeFraction(lyric.lyricTicks.ticks) : nativeFraction(0)})), visible:true};
     }
     function segment(tick) {
         return {tick, annotations:state.annotations[tick] || [],
@@ -181,6 +191,8 @@ function fixture(options = {}) {
         newCursor() {
             let position=null, duration=480;
             const c={staffIdx:0,voice:0,
+                get staff() {return {pitchOffset(){return options.ottava ? 12 : 0;},
+                    isDrumStaff(){return !!options.percussion;}};},
                 get track() {return this.staffIdx*4+this.voice;},
                 get keySignature() {
                     const keys=state.keys[this.staffIdx] || {};
@@ -188,6 +200,7 @@ function fixture(options = {}) {
                     return ticks.length ? keys[ticks.at(-1)] : score.keysig;
                 },
                 get tick() {return position===null ? 0:position;},
+                get fraction() {return this.element?.fraction || nativeFraction(position || 0);},
                 get segment() {return position===null ? null:segment(position);},
                 get element() {return position===null ? null:wrap((state.tracks[this.track] || []).find(e=>e.tick===position),this.track);},
                 rewind() {position=(state.tracks[this.track] || [])[0]?.tick ?? null;},

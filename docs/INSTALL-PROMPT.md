@@ -68,7 +68,7 @@ For uv/pipx installs, check:
 musescore-mcp doctor
 ```
 
-It must report 24 MCP tools and no `[FAIL]` lines. A missing-plugin
+It must report 25 MCP tools and no `[FAIL]` lines. A missing-plugin
 warning and an unreachable live-plugin message are expected before step 2.
 An exit status of zero checks the Python setup; it does not prove a live
 MuseScore connection. Complete step 4 too.
@@ -321,7 +321,9 @@ actions, see `docs/ACTIONS.md`) and `run_qml` (arbitrary JavaScript in the
 plugin, see `docs/AGENT-COOKBOOK.md`). The docs are also readable without
 a repo checkout: as MCP resources (`docs://actions`, `docs://agent-cookbook`,
 `docs://install-prompt`) or printed with `musescore-mcp docs <name>`.
-The server is a pure bridge - no file exports, no MusicXML round trips.
+The server is a pure bridge - no native score-file exports or MusicXML round trips.
+`export_score_snapshot` can write a read-only JSON artifact in Python for music21-mcp;
+this does not save or modify the open MuseScore document.
 
 Offline tools that operate on `.mscz` files (MuseScore must be closed) ship
 as CLI subcommands, e.g. `musescore-mcp set-mixer-sound SCORE.mscz --list`

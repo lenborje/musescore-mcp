@@ -251,10 +251,46 @@ The docs are also exposed as MCP resources by the server
 (`docs://actions`, `docs://agent-cookbook`, `docs://install-prompt`) and
 printable without a repo checkout via `musescore-mcp docs <name>`.
 
-Note: there is deliberately no score export action. Plugin-side file
+Note: there is deliberately no native score-file export action. Plugin-side file
 writes have not provided a reliable export path on the tested MuseScore
 4.7.x releases, and the server is a pure bridge — all
-score data travels as JSON over the WebSocket.
+score data travels as JSON over the WebSocket. The read-only JSON snapshot
+artifact below is written by Python after the data has crossed that bridge.
+
+## Score Snapshot 0.1 read integration
+
+`export_score_snapshot(path="/explicit/new-snapshot.json")` reads the open
+score and writes a new local JSON artifact for music21-mcp 0.2.0. It never
+calls `writeScore`, changes selection or starts an undo command. The target
+directory must exist; existing files and symlinks are refused.
+
+Pass the returned `path` directly to music21-mcp's `document_open_snapshot`.
+The receipt contains `snapshot_id`, `source` (including content checksum and
+exporter version), `pitch_basis`, `coverage`, `warnings` and event/tone counts.
+The LLM should not rewrite or copy the event payload. The wire action
+`getScoreSnapshot {}` returns the unsealed payload for advanced clients;
+the named tool validates it, assigns snapshot identity and computes the digest.
+
+Times are rational quarter-note units, read from native fractions. Every
+chord tone retains concert spelling (`tpc1`), octave and ties. Lyrics retain
+plain text, 1-based verse, syllabic type and rational melisma extent. Nested
+tuplet ratios and actual/notated duration are separate. The schema and its
+Python validators ship in `musescore_mcp/score-snapshot.schema.json` and
+`score_snapshot.py`. Do not reuse the lossy legacy score summary as a snapshot.
+
+This first version uses sounding pitches and explicit 0-based voice strings.
+Printed measure labels, keys, clefs, instrument transposition, spanners,
+layout and playback are not transferred; global meter coverage is partial.
+Grace notes, cross-staff notation, active ottavas, percussion, nonstandard
+accidentals and nonzero tuning are rejected. Limits: 10000 events, 100000
+scanned measures/segments and 2 Mi JavaScript characters before transport.
+No integer-tick fallback or truncation is used.
+
+Snapshot IDs are local to the artifact. The checksum detects content changes
+in that artifact; it does not identify a live MuseScore document or detect
+subsequent manual edits. No edit-plan application or automatic synchronization
+is implemented. Native validation remains outstanding; offline fixture tests
+do not prove all real MuseScore property behavior.
 
 ## Naming selected Cantai copies offline
 

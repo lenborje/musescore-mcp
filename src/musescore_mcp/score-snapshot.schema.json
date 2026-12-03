@@ -1,0 +1,771 @@
+{
+  "$defs": {
+    "Context": {
+      "additionalProperties": false,
+      "properties": {
+        "staff_id": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Staff Id",
+          "type": "string"
+        },
+        "onset": {
+          "$ref": "#/$defs/Rational"
+        },
+        "kind": {
+          "enum": [
+            "key",
+            "clef",
+            "transposition"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "value": {
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "maximum": 9007199254740991,
+                "minimum": -9007199254740991,
+                "type": "integer"
+              }
+            ]
+          },
+          "title": "Value",
+          "type": "object"
+        }
+      },
+      "required": [
+        "staff_id",
+        "onset",
+        "kind",
+        "value"
+      ],
+      "title": "Context",
+      "type": "object"
+    },
+    "Coverage": {
+      "additionalProperties": false,
+      "properties": {
+        "structure": {
+          "enum": [
+            "complete",
+            "partial",
+            "unsupported",
+            "unknown"
+          ],
+          "title": "Structure",
+          "type": "string"
+        },
+        "voices": {
+          "enum": [
+            "complete",
+            "partial",
+            "unsupported",
+            "unknown"
+          ],
+          "title": "Voices",
+          "type": "string"
+        },
+        "timing": {
+          "enum": [
+            "complete",
+            "partial",
+            "unsupported",
+            "unknown"
+          ],
+          "title": "Timing",
+          "type": "string"
+        },
+        "pitches": {
+          "enum": [
+            "complete",
+            "partial",
+            "unsupported",
+            "unknown"
+          ],
+          "title": "Pitches",
+          "type": "string"
+        },
+        "spelling": {
+          "enum": [
+            "complete",
+            "partial",
+            "unsupported",
+            "unknown"
+          ],
+          "title": "Spelling",
+          "type": "string"
+        },
+        "ties": {
+          "enum": [
+            "complete",
+            "partial",
+            "unsupported",
+            "unknown"
+          ],
+          "title": "Ties",
+          "type": "string"
+        },
+        "lyrics": {
+          "enum": [
+            "complete",
+            "partial",
+            "unsupported",
+            "unknown"
+          ],
+          "title": "Lyrics",
+          "type": "string"
+        },
+        "lyric_spans": {
+          "enum": [
+            "complete",
+            "partial",
+            "unsupported",
+            "unknown"
+          ],
+          "title": "Lyric Spans",
+          "type": "string"
+        },
+        "tuplets": {
+          "enum": [
+            "complete",
+            "partial",
+            "unsupported",
+            "unknown"
+          ],
+          "title": "Tuplets",
+          "type": "string"
+        },
+        "meter": {
+          "enum": [
+            "complete",
+            "partial",
+            "unsupported",
+            "unknown"
+          ],
+          "title": "Meter",
+          "type": "string"
+        },
+        "keys": {
+          "enum": [
+            "complete",
+            "partial",
+            "unsupported",
+            "unknown"
+          ],
+          "title": "Keys",
+          "type": "string"
+        },
+        "clefs": {
+          "enum": [
+            "complete",
+            "partial",
+            "unsupported",
+            "unknown"
+          ],
+          "title": "Clefs",
+          "type": "string"
+        },
+        "transposition": {
+          "enum": [
+            "complete",
+            "partial",
+            "unsupported",
+            "unknown"
+          ],
+          "title": "Transposition",
+          "type": "string"
+        },
+        "grace_notes": {
+          "enum": [
+            "complete",
+            "partial",
+            "unsupported",
+            "unknown"
+          ],
+          "title": "Grace Notes",
+          "type": "string"
+        },
+        "cross_staff": {
+          "enum": [
+            "complete",
+            "partial",
+            "unsupported",
+            "unknown"
+          ],
+          "title": "Cross Staff",
+          "type": "string"
+        },
+        "percussion": {
+          "enum": [
+            "complete",
+            "partial",
+            "unsupported",
+            "unknown"
+          ],
+          "title": "Percussion",
+          "type": "string"
+        },
+        "microtones": {
+          "enum": [
+            "complete",
+            "partial",
+            "unsupported",
+            "unknown"
+          ],
+          "title": "Microtones",
+          "type": "string"
+        },
+        "spanners": {
+          "enum": [
+            "complete",
+            "partial",
+            "unsupported",
+            "unknown"
+          ],
+          "title": "Spanners",
+          "type": "string"
+        },
+        "layout": {
+          "enum": [
+            "complete",
+            "partial",
+            "unsupported",
+            "unknown"
+          ],
+          "title": "Layout",
+          "type": "string"
+        },
+        "playback": {
+          "enum": [
+            "complete",
+            "partial",
+            "unsupported",
+            "unknown"
+          ],
+          "title": "Playback",
+          "type": "string"
+        }
+      },
+      "required": [
+        "structure",
+        "voices",
+        "timing",
+        "pitches",
+        "spelling",
+        "ties",
+        "lyrics",
+        "lyric_spans",
+        "tuplets",
+        "meter",
+        "keys",
+        "clefs",
+        "transposition",
+        "grace_notes",
+        "cross_staff",
+        "percussion",
+        "microtones",
+        "spanners",
+        "layout",
+        "playback"
+      ],
+      "title": "Coverage",
+      "type": "object"
+    },
+    "Event": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        },
+        "staff_id": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Staff Id",
+          "type": "string"
+        },
+        "measure_id": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Measure Id",
+          "type": "string"
+        },
+        "voice": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Voice",
+          "type": "string"
+        },
+        "onset": {
+          "$ref": "#/$defs/Rational"
+        },
+        "duration": {
+          "$ref": "#/$defs/Rational"
+        },
+        "notated_duration": {
+          "$ref": "#/$defs/Rational"
+        },
+        "tuplets": {
+          "items": {
+            "$ref": "#/$defs/Tuplet"
+          },
+          "maxItems": 16,
+          "title": "Tuplets",
+          "type": "array"
+        },
+        "tones": {
+          "items": {
+            "$ref": "#/$defs/Tone"
+          },
+          "maxItems": 256,
+          "title": "Tones",
+          "type": "array"
+        },
+        "lyrics": {
+          "items": {
+            "$ref": "#/$defs/Lyric"
+          },
+          "maxItems": 100,
+          "title": "Lyrics",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "staff_id",
+        "measure_id",
+        "voice",
+        "onset",
+        "duration",
+        "notated_duration",
+        "tuplets",
+        "tones",
+        "lyrics"
+      ],
+      "title": "Event",
+      "type": "object"
+    },
+    "Lyric": {
+      "additionalProperties": false,
+      "properties": {
+        "verse": {
+          "minimum": 1,
+          "title": "Verse",
+          "type": "integer"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        },
+        "syllabic": {
+          "anyOf": [
+            {
+              "enum": [
+                "single",
+                "begin",
+                "middle",
+                "end"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Syllabic"
+        },
+        "span": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Rational"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "verse",
+        "text",
+        "syllabic",
+        "span"
+      ],
+      "title": "Lyric",
+      "type": "object"
+    },
+    "Measure": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        },
+        "staff_id": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Staff Id",
+          "type": "string"
+        },
+        "ordinal": {
+          "minimum": 1,
+          "title": "Ordinal",
+          "type": "integer"
+        },
+        "label": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Label"
+        },
+        "onset": {
+          "$ref": "#/$defs/Rational"
+        },
+        "duration": {
+          "$ref": "#/$defs/Rational"
+        },
+        "meter": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Meter"
+        }
+      },
+      "required": [
+        "id",
+        "staff_id",
+        "ordinal",
+        "label",
+        "onset",
+        "duration",
+        "meter"
+      ],
+      "title": "Measure",
+      "type": "object"
+    },
+    "Part": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "instrument": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Instrument"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "instrument"
+      ],
+      "title": "Part",
+      "type": "object"
+    },
+    "Rational": {
+      "additionalProperties": false,
+      "properties": {
+        "numerator": {
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "title": "Numerator",
+          "type": "integer"
+        },
+        "denominator": {
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "title": "Denominator",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "numerator",
+        "denominator"
+      ],
+      "title": "Rational",
+      "type": "object"
+    },
+    "Source": {
+      "additionalProperties": false,
+      "properties": {
+        "application": {
+          "title": "Application",
+          "type": "string"
+        },
+        "exporter_version": {
+          "title": "Exporter Version",
+          "type": "string"
+        },
+        "document_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Document Id"
+        },
+        "revision": {
+          "title": "Revision",
+          "type": "string"
+        }
+      },
+      "required": [
+        "application",
+        "exporter_version",
+        "document_id",
+        "revision"
+      ],
+      "title": "Source",
+      "type": "object"
+    },
+    "Staff": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        },
+        "part_id": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Part Id",
+          "type": "string"
+        },
+        "source_index": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Source Index"
+        }
+      },
+      "required": [
+        "id",
+        "part_id",
+        "source_index"
+      ],
+      "title": "Staff",
+      "type": "object"
+    },
+    "Tone": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        },
+        "step": {
+          "enum": [
+            "C",
+            "D",
+            "E",
+            "F",
+            "G",
+            "A",
+            "B"
+          ],
+          "title": "Step",
+          "type": "string"
+        },
+        "alter": {
+          "maximum": 3,
+          "minimum": -3,
+          "title": "Alter",
+          "type": "integer"
+        },
+        "octave": {
+          "maximum": 10,
+          "minimum": -2,
+          "title": "Octave",
+          "type": "integer"
+        },
+        "tie_back": {
+          "title": "Tie Back",
+          "type": "boolean"
+        },
+        "tie_forward": {
+          "title": "Tie Forward",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "step",
+        "alter",
+        "octave",
+        "tie_back",
+        "tie_forward"
+      ],
+      "title": "Tone",
+      "type": "object"
+    },
+    "Tuplet": {
+      "additionalProperties": false,
+      "properties": {
+        "actual": {
+          "exclusiveMinimum": 0,
+          "maximum": 1024,
+          "title": "Actual",
+          "type": "integer"
+        },
+        "normal": {
+          "exclusiveMinimum": 0,
+          "maximum": 1024,
+          "title": "Normal",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "actual",
+        "normal"
+      ],
+      "title": "Tuplet",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "format": {
+      "const": "score-snapshot",
+      "title": "Format",
+      "type": "string"
+    },
+    "version": {
+      "const": "0.1",
+      "title": "Version",
+      "type": "string"
+    },
+    "snapshot_id": {
+      "maxLength": 256,
+      "minLength": 1,
+      "title": "Snapshot Id",
+      "type": "string"
+    },
+    "source": {
+      "$ref": "#/$defs/Source"
+    },
+    "pitch_basis": {
+      "enum": [
+        "written",
+        "sounding"
+      ],
+      "title": "Pitch Basis",
+      "type": "string"
+    },
+    "coverage": {
+      "$ref": "#/$defs/Coverage"
+    },
+    "warnings": {
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 100,
+      "title": "Warnings",
+      "type": "array"
+    },
+    "parts": {
+      "items": {
+        "$ref": "#/$defs/Part"
+      },
+      "maxItems": 1024,
+      "minItems": 1,
+      "title": "Parts",
+      "type": "array"
+    },
+    "staves": {
+      "items": {
+        "$ref": "#/$defs/Staff"
+      },
+      "maxItems": 1024,
+      "minItems": 1,
+      "title": "Staves",
+      "type": "array"
+    },
+    "measures": {
+      "items": {
+        "$ref": "#/$defs/Measure"
+      },
+      "maxItems": 100000,
+      "title": "Measures",
+      "type": "array"
+    },
+    "events": {
+      "items": {
+        "$ref": "#/$defs/Event"
+      },
+      "maxItems": 100000,
+      "title": "Events",
+      "type": "array"
+    },
+    "contexts": {
+      "items": {
+        "$ref": "#/$defs/Context"
+      },
+      "maxItems": 100000,
+      "title": "Contexts",
+      "type": "array"
+    }
+  },
+  "required": [
+    "format",
+    "version",
+    "snapshot_id",
+    "source",
+    "pitch_basis",
+    "coverage",
+    "warnings",
+    "parts",
+    "staves",
+    "measures",
+    "events",
+    "contexts"
+  ],
+  "title": "Snapshot",
+  "type": "object"
+}

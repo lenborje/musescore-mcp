@@ -1,0 +1,660 @@
+{
+  "format": "score-snapshot",
+  "version": "0.1",
+  "snapshot_id": "snap-82171074720645ada995d2d5b907ec67",
+  "source": {
+    "application": "musescore",
+    "exporter_version": "development",
+    "document_id": null,
+    "revision": "sha256:26343f8f8ff98486ccaae7d7874a50aa485d43860b152910fd55758db8fd7477"
+  },
+  "pitch_basis": "sounding",
+  "coverage": {
+    "structure": "partial",
+    "voices": "complete",
+    "timing": "complete",
+    "pitches": "complete",
+    "spelling": "complete",
+    "ties": "complete",
+    "lyrics": "complete",
+    "lyric_spans": "complete",
+    "tuplets": "complete",
+    "meter": "partial",
+    "keys": "unsupported",
+    "clefs": "unsupported",
+    "transposition": "unknown",
+    "grace_notes": "unsupported",
+    "cross_staff": "unsupported",
+    "percussion": "unsupported",
+    "microtones": "unsupported",
+    "spanners": "unsupported",
+    "layout": "unsupported",
+    "playback": "unsupported"
+  },
+  "warnings": [
+    "Read model only; no live revision guard or edit support.",
+    "Pitch spelling uses concert tpc1 and sounding MIDI, independent of display mode.",
+    "Instrument transposition, keys, clefs, spanners, layout and playback are not transferred.",
+    "Printed measure labels are not transferred; local time signatures are not represented.",
+    "Grace notes, cross-staff notes, percussion and nonzero tuning are rejected."
+  ],
+  "parts": [
+    {
+      "id": "part-0",
+      "name": "Piano",
+      "instrument": "grand-piano"
+    }
+  ],
+  "staves": [
+    {
+      "id": "staff-0",
+      "part_id": "part-0",
+      "source_index": 0
+    },
+    {
+      "id": "staff-1",
+      "part_id": "part-0",
+      "source_index": 1
+    }
+  ],
+  "measures": [
+    {
+      "id": "staff-0-measure-0",
+      "staff_id": "staff-0",
+      "ordinal": 1,
+      "label": null,
+      "onset": {
+        "numerator": 0,
+        "denominator": 1
+      },
+      "duration": {
+        "numerator": 1,
+        "denominator": 1
+      },
+      "meter": "4/4"
+    },
+    {
+      "id": "staff-0-measure-1",
+      "staff_id": "staff-0",
+      "ordinal": 2,
+      "label": null,
+      "onset": {
+        "numerator": 1,
+        "denominator": 1
+      },
+      "duration": {
+        "numerator": 4,
+        "denominator": 1
+      },
+      "meter": "4/4"
+    },
+    {
+      "id": "staff-0-measure-2",
+      "staff_id": "staff-0",
+      "ordinal": 3,
+      "label": null,
+      "onset": {
+        "numerator": 5,
+        "denominator": 1
+      },
+      "duration": {
+        "numerator": 3,
+        "denominator": 1
+      },
+      "meter": "3/4"
+    },
+    {
+      "id": "staff-0-measure-3",
+      "staff_id": "staff-0",
+      "ordinal": 4,
+      "label": null,
+      "onset": {
+        "numerator": 8,
+        "denominator": 1
+      },
+      "duration": {
+        "numerator": 4,
+        "denominator": 1
+      },
+      "meter": "4/4"
+    },
+    {
+      "id": "staff-1-measure-0",
+      "staff_id": "staff-1",
+      "ordinal": 1,
+      "label": null,
+      "onset": {
+        "numerator": 0,
+        "denominator": 1
+      },
+      "duration": {
+        "numerator": 1,
+        "denominator": 1
+      },
+      "meter": "4/4"
+    },
+    {
+      "id": "staff-1-measure-1",
+      "staff_id": "staff-1",
+      "ordinal": 2,
+      "label": null,
+      "onset": {
+        "numerator": 1,
+        "denominator": 1
+      },
+      "duration": {
+        "numerator": 4,
+        "denominator": 1
+      },
+      "meter": "4/4"
+    },
+    {
+      "id": "staff-1-measure-2",
+      "staff_id": "staff-1",
+      "ordinal": 3,
+      "label": null,
+      "onset": {
+        "numerator": 5,
+        "denominator": 1
+      },
+      "duration": {
+        "numerator": 3,
+        "denominator": 1
+      },
+      "meter": "3/4"
+    },
+    {
+      "id": "staff-1-measure-3",
+      "staff_id": "staff-1",
+      "ordinal": 4,
+      "label": null,
+      "onset": {
+        "numerator": 8,
+        "denominator": 1
+      },
+      "duration": {
+        "numerator": 4,
+        "denominator": 1
+      },
+      "meter": "4/4"
+    }
+  ],
+  "events": [
+    {
+      "id": "event-0",
+      "staff_id": "staff-0",
+      "measure_id": "staff-0-measure-0",
+      "voice": "0",
+      "onset": {
+        "numerator": 0,
+        "denominator": 1
+      },
+      "duration": {
+        "numerator": 1,
+        "denominator": 1
+      },
+      "notated_duration": {
+        "numerator": 1,
+        "denominator": 1
+      },
+      "tuplets": [],
+      "tones": [
+        {
+          "id": "event-0-tone-0",
+          "step": "C",
+          "alter": 0,
+          "octave": 4,
+          "tie_back": false,
+          "tie_forward": true
+        }
+      ],
+      "lyrics": [
+        {
+          "verse": 1,
+          "text": "Hel",
+          "syllabic": "begin",
+          "span": {
+            "numerator": 5,
+            "denominator": 1
+          }
+        }
+      ]
+    },
+    {
+      "id": "event-1",
+      "staff_id": "staff-0",
+      "measure_id": "staff-0-measure-1",
+      "voice": "0",
+      "onset": {
+        "numerator": 1,
+        "denominator": 1
+      },
+      "duration": {
+        "numerator": 4,
+        "denominator": 1
+      },
+      "notated_duration": {
+        "numerator": 4,
+        "denominator": 1
+      },
+      "tuplets": [],
+      "tones": [
+        {
+          "id": "event-1-tone-0",
+          "step": "C",
+          "alter": 0,
+          "octave": 4,
+          "tie_back": true,
+          "tie_forward": false
+        }
+      ],
+      "lyrics": []
+    },
+    {
+      "id": "event-2",
+      "staff_id": "staff-0",
+      "measure_id": "staff-0-measure-2",
+      "voice": "0",
+      "onset": {
+        "numerator": 5,
+        "denominator": 1
+      },
+      "duration": {
+        "numerator": 3,
+        "denominator": 1
+      },
+      "notated_duration": {
+        "numerator": 3,
+        "denominator": 1
+      },
+      "tuplets": [],
+      "tones": [
+        {
+          "id": "event-2-tone-0",
+          "step": "D",
+          "alter": 0,
+          "octave": 4,
+          "tie_back": false,
+          "tie_forward": false
+        }
+      ],
+      "lyrics": []
+    },
+    {
+      "id": "event-3",
+      "staff_id": "staff-0",
+      "measure_id": "staff-0-measure-3",
+      "voice": "0",
+      "onset": {
+        "numerator": 8,
+        "denominator": 1
+      },
+      "duration": {
+        "numerator": 4,
+        "denominator": 1
+      },
+      "notated_duration": {
+        "numerator": 4,
+        "denominator": 1
+      },
+      "tuplets": [],
+      "tones": [
+        {
+          "id": "event-3-tone-0",
+          "step": "C",
+          "alter": 0,
+          "octave": 4,
+          "tie_back": false,
+          "tie_forward": false
+        },
+        {
+          "id": "event-3-tone-1",
+          "step": "E",
+          "alter": 0,
+          "octave": 4,
+          "tie_back": false,
+          "tie_forward": false
+        },
+        {
+          "id": "event-3-tone-2",
+          "step": "G",
+          "alter": 0,
+          "octave": 4,
+          "tie_back": false,
+          "tie_forward": false
+        }
+      ],
+      "lyrics": []
+    },
+    {
+      "id": "event-4",
+      "staff_id": "staff-0",
+      "measure_id": "staff-0-measure-0",
+      "voice": "1",
+      "onset": {
+        "numerator": 0,
+        "denominator": 1
+      },
+      "duration": {
+        "numerator": 1,
+        "denominator": 1
+      },
+      "notated_duration": {
+        "numerator": 1,
+        "denominator": 1
+      },
+      "tuplets": [],
+      "tones": [
+        {
+          "id": "event-4-tone-0",
+          "step": "C",
+          "alter": 0,
+          "octave": 4,
+          "tie_back": false,
+          "tie_forward": false
+        }
+      ],
+      "lyrics": []
+    },
+    {
+      "id": "event-5",
+      "staff_id": "staff-0",
+      "measure_id": "staff-0-measure-1",
+      "voice": "1",
+      "onset": {
+        "numerator": 1,
+        "denominator": 1
+      },
+      "duration": {
+        "numerator": 2,
+        "denominator": 1
+      },
+      "notated_duration": {
+        "numerator": 2,
+        "denominator": 1
+      },
+      "tuplets": [],
+      "tones": [
+        {
+          "id": "event-5-tone-0",
+          "step": "E",
+          "alter": 0,
+          "octave": 4,
+          "tie_back": false,
+          "tie_forward": false
+        },
+        {
+          "id": "event-5-tone-1",
+          "step": "G",
+          "alter": 0,
+          "octave": 4,
+          "tie_back": false,
+          "tie_forward": false
+        }
+      ],
+      "lyrics": []
+    },
+    {
+      "id": "event-6",
+      "staff_id": "staff-0",
+      "measure_id": "staff-0-measure-1",
+      "voice": "1",
+      "onset": {
+        "numerator": 3,
+        "denominator": 1
+      },
+      "duration": {
+        "numerator": 2,
+        "denominator": 1
+      },
+      "notated_duration": {
+        "numerator": 2,
+        "denominator": 1
+      },
+      "tuplets": [],
+      "tones": [],
+      "lyrics": []
+    },
+    {
+      "id": "event-7",
+      "staff_id": "staff-0",
+      "measure_id": "staff-0-measure-2",
+      "voice": "1",
+      "onset": {
+        "numerator": 5,
+        "denominator": 1
+      },
+      "duration": {
+        "numerator": 3,
+        "denominator": 1
+      },
+      "notated_duration": {
+        "numerator": 3,
+        "denominator": 1
+      },
+      "tuplets": [],
+      "tones": [
+        {
+          "id": "event-7-tone-0",
+          "step": "F",
+          "alter": 0,
+          "octave": 4,
+          "tie_back": false,
+          "tie_forward": false
+        }
+      ],
+      "lyrics": []
+    },
+    {
+      "id": "event-8",
+      "staff_id": "staff-1",
+      "measure_id": "staff-1-measure-0",
+      "voice": "0",
+      "onset": {
+        "numerator": 0,
+        "denominator": 1
+      },
+      "duration": {
+        "numerator": 1,
+        "denominator": 1
+      },
+      "notated_duration": {
+        "numerator": 1,
+        "denominator": 1
+      },
+      "tuplets": [],
+      "tones": [
+        {
+          "id": "event-8-tone-0",
+          "step": "C",
+          "alter": 0,
+          "octave": 3,
+          "tie_back": false,
+          "tie_forward": false
+        }
+      ],
+      "lyrics": []
+    },
+    {
+      "id": "event-9",
+      "staff_id": "staff-1",
+      "measure_id": "staff-1-measure-1",
+      "voice": "0",
+      "onset": {
+        "numerator": 1,
+        "denominator": 1
+      },
+      "duration": {
+        "numerator": 4,
+        "denominator": 1
+      },
+      "notated_duration": {
+        "numerator": 4,
+        "denominator": 1
+      },
+      "tuplets": [],
+      "tones": [
+        {
+          "id": "event-9-tone-0",
+          "step": "C",
+          "alter": 0,
+          "octave": 3,
+          "tie_back": false,
+          "tie_forward": false
+        }
+      ],
+      "lyrics": []
+    },
+    {
+      "id": "event-10",
+      "staff_id": "staff-1",
+      "measure_id": "staff-1-measure-2",
+      "voice": "0",
+      "onset": {
+        "numerator": 5,
+        "denominator": 1
+      },
+      "duration": {
+        "numerator": 3,
+        "denominator": 1
+      },
+      "notated_duration": {
+        "numerator": 3,
+        "denominator": 1
+      },
+      "tuplets": [],
+      "tones": [
+        {
+          "id": "event-10-tone-0",
+          "step": "D",
+          "alter": 0,
+          "octave": 3,
+          "tie_back": false,
+          "tie_forward": false
+        }
+      ],
+      "lyrics": []
+    },
+    {
+      "id": "event-11",
+      "staff_id": "staff-1",
+      "measure_id": "staff-1-measure-3",
+      "voice": "0",
+      "onset": {
+        "numerator": 8,
+        "denominator": 1
+      },
+      "duration": {
+        "numerator": 4,
+        "denominator": 1
+      },
+      "notated_duration": {
+        "numerator": 4,
+        "denominator": 1
+      },
+      "tuplets": [],
+      "tones": [
+        {
+          "id": "event-11-tone-0",
+          "step": "G",
+          "alter": 0,
+          "octave": 3,
+          "tie_back": false,
+          "tie_forward": false
+        }
+      ],
+      "lyrics": []
+    },
+    {
+      "id": "event-12",
+      "staff_id": "staff-1",
+      "measure_id": "staff-1-measure-0",
+      "voice": "1",
+      "onset": {
+        "numerator": 0,
+        "denominator": 1
+      },
+      "duration": {
+        "numerator": 1,
+        "denominator": 1
+      },
+      "notated_duration": {
+        "numerator": 1,
+        "denominator": 1
+      },
+      "tuplets": [],
+      "tones": [
+        {
+          "id": "event-12-tone-0",
+          "step": "C",
+          "alter": 0,
+          "octave": 3,
+          "tie_back": false,
+          "tie_forward": false
+        }
+      ],
+      "lyrics": []
+    },
+    {
+      "id": "event-13",
+      "staff_id": "staff-1",
+      "measure_id": "staff-1-measure-1",
+      "voice": "1",
+      "onset": {
+        "numerator": 1,
+        "denominator": 1
+      },
+      "duration": {
+        "numerator": 4,
+        "denominator": 1
+      },
+      "notated_duration": {
+        "numerator": 4,
+        "denominator": 1
+      },
+      "tuplets": [],
+      "tones": [
+        {
+          "id": "event-13-tone-0",
+          "step": "E",
+          "alter": 0,
+          "octave": 3,
+          "tie_back": false,
+          "tie_forward": false
+        }
+      ],
+      "lyrics": []
+    },
+    {
+      "id": "event-14",
+      "staff_id": "staff-1",
+      "measure_id": "staff-1-measure-2",
+      "voice": "1",
+      "onset": {
+        "numerator": 5,
+        "denominator": 1
+      },
+      "duration": {
+        "numerator": 3,
+        "denominator": 1
+      },
+      "notated_duration": {
+        "numerator": 3,
+        "denominator": 1
+      },
+      "tuplets": [],
+      "tones": [
+        {
+          "id": "event-14-tone-0",
+          "step": "F",
+          "alter": 0,
+          "octave": 3,
+          "tie_back": false,
+          "tie_forward": false
+        }
+      ],
+      "lyrics": []
+    }
+  ],
+  "contexts": []
+}
