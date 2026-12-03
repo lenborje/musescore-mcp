@@ -19,12 +19,12 @@ MuseScore {
     menuPath: "Plugins.MuseScore API Server"
     requiresScore: false
     description: "Exposes MuseScore API via WebSocket"
-    version: "1.1.0"
+    version: "1.2.0"
 
     // Handshake value: the Python server compares it with its own version
     // in the ping reply and flags a mismatch (fix: musescore-mcp
     // install-plugin, then restart MuseScore and relaunch the plugin).
-    property string pluginVersion: "1.1.0"
+    property string pluginVersion: "1.2.0"
     property int summarySuppression: 0
 
     // If set at install time, the runCode action can execute arbitrary
@@ -271,7 +271,7 @@ MuseScore {
             "goToMeasure", "nextElement", "prevElement", "nextStaff", "prevStaff",
             "selectCurrentMeasure", "selectCustomRange", "syncStateToSelection", "processSequence",
             "insertMeasure", "goToFinalMeasure", "goToBeginningOfScore", "setTimeSignature", "setTempo",
-            "getVoices", "swapVoices", "setVoiceVisibility", "getMixerInfo", "setChannelProperties",
+            "getVoices", "verifyVocalCopies", "swapVoices", "setVoiceVisibility", "getMixerInfo", "setChannelProperties",
             "setVoicePlayback", "setStaffMute", "setInstrumentSound", "addInstrument", "undo", "ping",
             "insertStaff", "moveStaves", "setStaffVisible", "copyRange",
             "getLyrics", "setLyric", "transformLyrics", "getLayoutBreaks", "setLayoutBreak",
@@ -353,6 +353,7 @@ MuseScore {
             getHarmonies: getHarmonies,
             setHarmony: setHarmony,
             getVoices: getVoices,
+            verifyVocalCopies: verifyVocalCopies,
             swapVoices: swapVoices,
             setVoiceVisibility: setVoiceVisibility,
             runCode: runCode,
@@ -837,7 +838,9 @@ MuseScore {
                     if (params.perMeasure) {
                         for (var mi = 0; mi < table.length; mi++) {
                             if (table[mi].startTick < end && table[mi].endTick > start) {
-                                var entry = {measure: mi + 1, hasContent: false, elementCount: 0};
+                                var entry = {measure: mi + 1, hasContent: false, elementCount: 0,
+                                    pitchedEventCount: 0, noteCount: 0, restCount: 0,
+                                    maxChordNotes: 0, divisiEventCount: 0, lyricCount: 0};
                                 perMeasure.push(entry);
                                 counts[mi] = entry;
                             }
@@ -845,6 +848,8 @@ MuseScore {
                     }
                     var c = readCursor(staff, voice);
                     var count = 0, first = null, last = null;
+                    var pitched = 0, noteCount = 0, rests = 0, maxNotes = 0, divisi = 0, lyrics = 0;
+                    var divisiMeasures = [];
                     while (c.segment && c.tick < end) {
                         var e = c.element;
                         if (c.tick >= start && e && (e.name === "Note" || e.name === "Chord" || e.name === "Rest")) {
@@ -852,21 +857,173 @@ MuseScore {
                             var idx = measureIndexForTick(boundaries, c.tick);
                             if (first === null) first = idx + 1;
                             last = idx + 1;
+                            var n = e.name === "Rest" ? 0 : (e.name === "Note" ? 1 : e.notes.length);
+                            var lyricCount = e.lyrics ? e.lyrics.length : 0;
+                            if (n > 0) pitched++;
+                            if (e.name === "Rest") rests++;
+                            noteCount += n;
+                            maxNotes = Math.max(maxNotes, n);
+                            lyrics += lyricCount;
+                            if (n > 1) {
+                                divisi++;
+                                if (!divisiMeasures.length || divisiMeasures[divisiMeasures.length - 1] !== idx + 1)
+                                    divisiMeasures.push(idx + 1);
+                            }
                             if (counts[idx]) {
-                                counts[idx].hasContent = true;
-                                counts[idx].elementCount++;
+                                var m = counts[idx];
+                                m.hasContent = true;
+                                m.elementCount++;
+                                if (n > 0) m.pitchedEventCount++;
+                                if (e.name === "Rest") m.restCount++;
+                                m.noteCount += n;
+                                m.maxChordNotes = Math.max(m.maxChordNotes, n);
+                                if (n > 1) m.divisiEventCount++;
+                                m.lyricCount += lyricCount;
                             }
                         }
                         if (!c.next()) break;
                     }
                     var v = {voice: voice, hasContent: count > 0, elementCount: count,
-                        firstMeasure: first, lastMeasure: last};
+                        firstMeasure: first, lastMeasure: last,
+                        pitchedEventCount: pitched, noteCount: noteCount, restCount: rests,
+                        maxChordNotes: maxNotes, divisiEventCount: divisi,
+                        divisiMeasures: divisiMeasures, lyricCount: lyrics};
                     if (params.perMeasure) v.measures = perMeasure;
                     voices.push(v);
                 }
                 staves.push({staff: staff, voices: voices});
             }
             return {success: true, staves: staves, currentVoice: root.currentVoice};
+        } catch (e) { return {error: e.toString()}; }
+    }
+
+    // Read-only, exact-onset note inventory. No native wrappers escape this scan.
+    function vocalCopyInventory(staff, voice, start, end) {
+        var c = readCursor(staff, voice), events = [], elements = 0, scans = 0;
+        while (c.segment && c.tick < end) {
+            if (++scans > 100000) throw new Error("Voice scan exceeds 100000 segments");
+            var e = c.element;
+            if (c.tick >= start && e && (e.name === "Chord" || e.name === "Note" || e.name === "Rest")) {
+                elements++;
+                var notes = e.name === "Rest" ? [] : (e.name === "Note" ? [e] : e.notes);
+                var plain = [];
+                for (var ni = 0; ni < notes.length; ni++) {
+                    var n = notes[ni];
+                    plain.push({tick: c.tick, durationTicks: e.actualDuration ? e.actualDuration.ticks : 0,
+                        pitch: n.pitch, tpc: n.tpc, tieBack: !!n.tieBack, tieForward: !!n.tieForward});
+                }
+                if (plain.length) events.push({tick: c.tick, notes: plain});
+            }
+            if (!c.next()) break;
+        }
+        return {events: events, elementCount: elements};
+    }
+
+    // Compare each original voice with the UNION of its monophonic copies.
+    // Duplicated unisons are allowed; missing tones and extra/wrong notes fail.
+    // Lyrics may legitimately have been shared/anglified and are checked separately.
+    function verifyVocalCopies(params) {
+        try {
+            requireScore();
+            params = params || {};
+            var mappings = params.mappings;
+            if (!Array.isArray(mappings) || mappings.length < 1 || mappings.length > 64)
+                throw new Error("mappings must contain 1-64 source voice mappings");
+            var start = params.startTick === undefined ? 0 : integer(params.startTick, "startTick", 0, scoreEndTick());
+            var end = params.endTick === undefined ? scoreEndTick() : integer(params.endTick, "endTick", 0, scoreEndTick());
+            if (end <= start) throw new Error("endTick must be greater than startTick");
+            var maxIssues = params.maxIssues === undefined ? 20 : integer(params.maxIssues, "maxIssues", 1, 100);
+            var sources = {}, lanes = {}, destinations = {};
+            // Validate every mapping before reading any potentially large inventory.
+            for (var mi = 0; mi < mappings.length; mi++) {
+                var map = mappings[mi];
+                if (!map || typeof map !== "object") throw new Error("Invalid mapping");
+                integer(map.srcStaff, "srcStaff", 0, curScore.nstaves - 1);
+                integer(map.srcVoice, "srcVoice", 0, 3);
+                var lane = map.srcStaff + ":" + map.srcVoice;
+                if (lanes[lane]) throw new Error("Duplicate source voice mapping");
+                lanes[lane] = true;
+                sources[map.srcStaff] = true;
+                if (!Array.isArray(map.dstStaves) || map.dstStaves.length < 1 || map.dstStaves.length > 64)
+                    throw new Error("dstStaves must contain 1-64 destination staff indices");
+                for (var di = 0; di < map.dstStaves.length; di++) {
+                    var dst = integer(map.dstStaves[di], "dstStaff", 0, curScore.nstaves - 1);
+                    if (destinations[dst]) throw new Error("Destination staves must be unique across mappings");
+                    destinations[dst] = true;
+                }
+            }
+            for (var dstKey in destinations)
+                if (sources[dstKey]) throw new Error("Source and destination staves must differ");
+            var issues = [], issueCount = 0, summaries = [], missingTotal = 0, unexpectedTotal = 0;
+            function issue(data) {
+                issueCount++;
+                if (issues.length < maxIssues) issues.push(data);
+            }
+            function noteKey(n) {
+                return JSON.stringify([n.tick, n.durationTicks, n.pitch, n.tpc, n.tieBack, n.tieForward]);
+            }
+            for (var index = 0; index < mappings.length; index++) {
+                var mapping = mappings[index];
+                var source = vocalCopyInventory(mapping.srcStaff, mapping.srcVoice, start, end);
+                var expected = {}, found = {}, sourceNotes = [], targetNoteCount = 0;
+                var nonMonophonic = 0, secondaryElements = 0, missing = 0, unexpected = 0;
+                for (var si = 0; si < source.events.length; si++) {
+                    var se = source.events[si];
+                    for (var sn = 0; sn < se.notes.length; sn++) {
+                        expected[noteKey(se.notes[sn])] = true;
+                        sourceNotes.push(se.notes[sn]);
+                    }
+                }
+                if (sourceNotes.length === 0)
+                    issue({mapping: index, kind: "emptySourceVoice", srcStaff: mapping.srcStaff,
+                        srcVoice: mapping.srcVoice});
+                for (var ti = 0; ti < mapping.dstStaves.length; ti++) {
+                    var staff = mapping.dstStaves[ti];
+                    var actual = vocalCopyInventory(staff, 0, start, end);
+                    for (var ai = 0; ai < actual.events.length; ai++) {
+                        var ae = actual.events[ai];
+                        if (ae.notes.length > 1) {
+                            nonMonophonic++;
+                            issue({mapping: index, kind: "nonMonophonicTarget", staff: staff, tick: ae.tick,
+                                noteCount: ae.notes.length});
+                        }
+                        for (var an = 0; an < ae.notes.length; an++) {
+                            var note = ae.notes[an], key = noteKey(note);
+                            targetNoteCount++;
+                            found[key] = true;
+                            if (!expected[key]) {
+                                unexpected++;
+                                issue({mapping: index, kind: "unexpectedOrChangedNote", staff: staff, note: note});
+                            }
+                        }
+                    }
+                    for (var voice = 1; voice < 4; voice++) {
+                        var extra = vocalCopyInventory(staff, voice, start, end).elementCount;
+                        secondaryElements += extra;
+                        if (extra) issue({mapping: index, kind: "nonEmptySecondaryVoice", staff: staff,
+                            voice: voice, elementCount: extra});
+                    }
+                }
+                for (var ns = 0; ns < sourceNotes.length; ns++) {
+                    if (!found[noteKey(sourceNotes[ns])]) {
+                        missing++;
+                        issue({mapping: index, kind: "missingSourceNote", note: sourceNotes[ns]});
+                    }
+                }
+                missingTotal += missing;
+                unexpectedTotal += unexpected;
+                summaries.push({srcStaff: mapping.srcStaff, srcVoice: mapping.srcVoice,
+                    dstStaves: mapping.dstStaves, sourcePitchedEvents: source.events.length,
+                    sourceNoteCount: sourceNotes.length, targetNoteCount: targetNoteCount,
+                    missingNoteCount: missing, unexpectedNoteCount: unexpected,
+                    nonMonophonicEventCount: nonMonophonic, secondaryElementCount: secondaryElements,
+                    passed: sourceNotes.length > 0 && missing === 0 && unexpected === 0 && nonMonophonic === 0 && secondaryElements === 0});
+            }
+            var result = {success: issueCount === 0, startTick: start, endTick: end,
+                mappings: summaries, missingNoteCount: missingTotal, unexpectedNoteCount: unexpectedTotal,
+                issueCount: issueCount, issues: issues, issuesTruncated: issueCount > issues.length};
+            if (!result.success) result.error = "Vocal copies do not preserve the mapped source voices; inspect issues before continuing";
+            return result;
         } catch (e) { return {error: e.toString()}; }
     }
 

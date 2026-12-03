@@ -28,6 +28,7 @@ function fixture(options = {}) {
     if (options.enharmonic) state.tracks[0][0].tpcs=[5];
     if (options.tied) state.tracks[0][0].tieForward = true;
     if (options.lyric) state.tracks[0][0].lyrics[0] = clone(options.lyric);
+    if (options.lateDivisi) state.tracks[0].at(-1).pitches=[60,64,67];
     let saved, savedScore, active = false, locked = false, nativeStarts = 0, nativeEnds = 0;
     const history = [];
     const commandCalls = [];
@@ -55,7 +56,7 @@ function fixture(options = {}) {
         const notes = event.pitches.map((pitch,index) => ({pitch,
             get tpc() {return event.tpcs ? event.tpcs[index] : pitch % 12;},
             set tpc(value) {event.tpcs ||= event.pitches.map(p=>p % 12);event.tpcs[index]=value;},
-            tieForward:event.tieForward, _event:event, _noteIndex:index}));
+            tieForward:event.tieForward, tieBack:event.tieBack, _event:event, _noteIndex:index}));
         return {name:notes.length ? 'Chord':'Rest', type:notes.length ? Element.CHORD:Element.REST,
             voice:track % 4, staffIdx:Math.floor(track/4), track, notes, _event:event,
             fraction:{ticks:event.tick}, actualDuration:{ticks:event.duration},
@@ -349,11 +350,111 @@ check('voice census staff alias, half-open interval, empty range and per-measure
     let r=c.getVoices({staff:1,startTick:480,endTick:2400,perMeasure:true});
     assert.equal(r.staves.length,1);assert.equal(r.staves[0].staff,1);
     assert.equal(r.staves[0].voices[0].elementCount,1);
-    assert.deepEqual(plain(r.staves[0].voices[0].measures),[{measure:2,hasContent:true,elementCount:1}]);
+    assert.deepEqual(plain(r.staves[0].voices[0].measures),[{measure:2,hasContent:true,elementCount:1,
+        pitchedEventCount:1,noteCount:1,restCount:0,maxChordNotes:1,divisiEventCount:0,lyricCount:0}]);
     assert.equal(c.getVoices({startTick:100000,endTick:100001}).staves[0].voices[0].hasContent,false);
     assert.equal(c.getVoices({measure:3,staff:0}).staves[0].voices[1].firstMeasure,3);
     assert.match(c.getVoices({staff:1,startStaff:0}).error,/conflicts/);
 });
+check('census discovers rare late divisi, counts individual notes and distinguishes rests and lyrics',()=>{
+    const f=fixture({lateDivisi:true}), before=f.state(), stats=f.stats();
+    const all=f.c.getVoices({staff:0,perMeasure:true}).staves[0].voices;
+    assert.equal(all[0].maxChordNotes,3);
+    assert.deepEqual(plain(all[0].divisiMeasures),[4]);
+    assert.equal(all[0].divisiEventCount,1);
+    assert.equal(all[0].pitchedEventCount,4);
+    assert.equal(all[0].noteCount,6);
+    assert.equal(all[0].lyricCount,1);
+    assert.equal(all[0].measures[3].maxChordNotes,3);
+    assert.equal(all[1].pitchedEventCount,3);
+    assert.equal(all[1].restCount,1);
+    assert.equal(all[1].noteCount,4);
+    assert.deepEqual(plain(all[1].divisiMeasures),[2]);
+    assert.equal(all[2].maxChordNotes,0);
+    assert.equal(f.c.getVoices({staff:0,endTick:3840}).staves[0].voices[0].maxChordNotes,1);
+    assert.deepEqual(f.state(),before);
+    assert.deepEqual(f.stats(),stats);
+});
+
+function prepareVerificationCopies(f, picks) {
+    const targets=[];
+    for (const pick of picks) {
+        const staff=f.score.nstaves;
+        for (const r of [f.c.insertStaff({instrumentId:'soprano'}),
+            f.c.copyRange({srcStaff:0,dstStaff:staff,startTick:0,endTick:5760}),
+            f.c.extractVoice({staff,chordNote:pick})]) assert.equal(r.success,true,r.error);
+        for(let voice=1;voice<4;voice++)assert.equal(f.c.clearVoice({staff,voice}).success,true);
+        targets.push(staff);
+    }
+    return targets;
+}
+check('copy verification catches discarded late chord tones and bounds issues without changing score',()=>{
+    const f=fixture({lateDivisi:true,tied:true,enharmonic:true});
+    const targets=prepareVerificationCopies(f,[0]);
+    const before=f.state(), stats=f.stats(), selection=plain(f.c.selectionState);
+    const args={mappings:[{srcStaff:0,srcVoice:0,dstStaves:targets}],maxIssues:1};
+    const result=f.c.verifyVocalCopies(args);
+    assert.equal(result.success,false);
+    assert.equal(result.missingNoteCount,2);
+    assert.equal(result.unexpectedNoteCount,0);
+    assert.equal(result.issueCount,2);
+    assert.equal(result.issues.length,1);
+    assert.equal(result.issuesTruncated,true);
+    assert.equal(result.issues[0].kind,'missingSourceNote');
+    assert.equal(result.issues[0].note.tick,3840);
+    assert.equal(f.c.verifyVocalCopies({...args,endTick:3840}).success,true);
+    assert.deepEqual(f.state(),before);
+    assert.deepEqual(f.stats(),stats);
+    assert.deepEqual(plain(f.c.selectionState),selection);
+});
+check('complete split coverage accepts duplicated unisons and independently transformed copy lyrics',()=>{
+    const f=fixture({lateDivisi:true,tied:true,enharmonic:true});
+    const targets=prepareVerificationCopies(f,[0,1,2]);
+    f.c.transformLyrics({staff:targets[0],rules:[['a','b']]});
+    const r=f.c.verifyVocalCopies({mappings:[{srcStaff:0,srcVoice:0,dstStaves:targets}]});
+    assert.equal(r.success,true,r.error);
+    assert.equal(r.mappings[0].sourceNoteCount,6);
+    assert.equal(r.mappings[0].targetNoteCount,12); // three duplicated unisons plus split chord
+    assert.equal(r.missingNoteCount,0);
+    assert.equal(r.unexpectedNoteCount,0);
+});
+check('verification detects spelling, duration and tie changes, not merely matching MIDI pitches',()=>{
+    for (const field of ['tpc','duration','tieForward','tieBack']) {
+        const f=fixture({lateDivisi:true});
+        const targets=prepareVerificationCopies(f,[0,1,2]);
+        const cursor=f.c.createCursor({startStaff:targets[0],voice:0,startTick:3840});
+        if(field==='tpc')cursor.element.notes[0].tpc=99;
+        else if(field==='duration')cursor.element._event.duration++;
+        else cursor.element._event[field]=true;
+        const r=f.c.verifyVocalCopies({mappings:[{srcStaff:0,srcVoice:0,dstStaves:targets}]});
+        assert.equal(r.success,false,field);
+        assert.equal(r.missingNoteCount,1,field);
+        assert.equal(r.unexpectedNoteCount,1,field);
+    }
+});
+check('verification rejects polyphonic targets and dirty secondary voices even with complete pitch coverage',()=>{
+    const f=fixture({lateDivisi:true}), staff=f.score.nstaves;
+    f.c.insertStaff({instrumentId:'soprano'});
+    assert.equal(f.c.copyRange({srcStaff:0,dstStaff:staff,startTick:0,endTick:5760}).success,true);
+    const r=f.c.verifyVocalCopies({mappings:[{srcStaff:0,srcVoice:0,dstStaves:[staff]}]});
+    assert.equal(r.success,false);
+    assert.equal(r.missingNoteCount,0);
+    assert.equal(r.mappings[0].nonMonophonicEventCount,1);
+    assert(r.mappings[0].secondaryElementCount>0);
+    assert(r.issues.some(i=>i.kind==='nonEmptySecondaryVoice'));
+});
+check('verification refuses self-mappings, reused copies and invalid ranges',()=>{
+    const {c}=fixture();
+    assert.match(c.verifyVocalCopies({mappings:[{srcStaff:0,srcVoice:0,dstStaves:[0]}]}).error,/must differ/);
+    assert.match(c.verifyVocalCopies({mappings:[{srcStaff:0,srcVoice:0,dstStaves:[1,1]}]}).error,/unique/);
+    assert.match(c.verifyVocalCopies({mappings:[{srcStaff:0,srcVoice:0,dstStaves:[1]}],startTick:480,endTick:0}).error,/endTick/);
+    assert.match(c.verifyVocalCopies({mappings:[]}).error,/1-64/);
+    c.insertStaff({instrumentId:'soprano'});
+    const empty=c.verifyVocalCopies({mappings:[{srcStaff:0,srcVoice:3,dstStaves:[2]}]});
+    assert.equal(empty.success,false);
+    assert.equal(empty.issues[0].kind,'emptySourceVoice');
+});
+
 check('goToMeasure explicit voice is retained by later writes without a voice parameter',()=>{
     const f=fixture(),c=f.c;
     assert.equal(c.goToMeasure({measure:2,voice:1}).success,true);

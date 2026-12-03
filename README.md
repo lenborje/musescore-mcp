@@ -33,14 +33,36 @@ MusicXML round trips, no analysis libraries in the server.
 - `docs/ACTIONS.md` - the complete action reference
 - `docs/AGENT-COOKBOOK.md` - agent workflows, Cantai vocal copies and the `run_qml` reference
 
-## Agent interface (1.1)
+## Agent interface (1.2)
+
+Version 1.2.0 adds exhaustive divisi discovery and a read-only vocal-copy
+coverage check, while retaining score-independent guidance. For score work,
+agents should discover and use the installed MCP tools and documentation;
+source code and historical regression results are for explicitly requested
+development/debugging tasks. Target counts and musical decisions must come
+from the current score. The cookbook contains no worked solution for a named
+test score. Historical score-specific evidence lives under `dev/regressions/`
+and is excluded from the installed wheel and MCP documentation surface.
 
 Start Cantai preparation with `read_documentation(topic="cantai")` and follow
 `next_offset` until null before editing. This ordinary tool works even in hosts
 that do not expose MCP resources. The recipe uses named editing tools and does
 not require `run_qml`; naming and sound assignments remain offline CLI steps.
 
-Common tools include `get_voices`, `get_lyrics`, `get_mixer_info`, `insert_staff`,
+`get_voices` scans the whole requested range and exposes `maxChordNotes`,
+`divisiMeasures`, individual note counts and lyric counts. Inspect every reported
+divisi passage; opening-measure samples cannot establish that a voice is
+monophonic. Before finalizing, call `verify_vocal_copies` with every original
+pitched voice and its copy staves. It detects missing/changed/extra notes and
+incorrectly polyphonic targets, while accepting duplicated unisons. It checks
+only declared sources against the current originals; lyrics, keys and audio
+still require separate verification. Preserve all tones unless the user
+explicitly requests a reduction.
+
+Documentation pages accept `limit=1..200`. If a larger request is rejected,
+retry with 200 and follow `next_offset`.
+
+Common tools include `get_voices`, `verify_vocal_copies`, `get_lyrics`, `get_mixer_info`, `insert_staff`,
 `copy_range`, `copy_key_signatures`, `swap_voices`, `extract_voice`, `clear_voice`,
 `copy_lyrics`, `transform_lyrics`, `set_staff_visible`, and `set_staff_mute`.
 These tools have small schemas with snake_case parameters. After every staff
@@ -65,6 +87,16 @@ to refresh its tool list. Batch edits, `run_qml` and range reads require a match
 plugin version; a mismatch is rejected before dispatch. Version verification is
 repeated after reconnecting. Ordinary score reads and ping remain available for
 diagnosis.
+
+For an independent agent trial, start a fresh session in an empty directory,
+connect the installed server (not a checkout's `server.py`), and open an
+unprepared test score in MuseScore. Give the same task to each agent without
+supplying source code, previous outputs or regression histories. Ask it to read
+the recipe through `read_documentation`. Use a different score to assess
+generalization; repeated runs of a known score remain useful regression tests.
+Keep tool-call logs and compare notation, lyrics, copy count, playback/Mixer
+Mute and sound assignments. An empty working directory does not isolate a
+previous conversation's memory: use a new agent session as well.
 
 ## Limitations
 
@@ -183,7 +215,7 @@ terminal, then check:
 musescore-mcp --version
 ```
 
-For this version, the output should be `musescore-mcp 1.1.0`.
+For this version, the output should be `musescore-mcp 1.2.0`.
 
 ### 3. Install the MuseScore plugin
 
@@ -311,7 +343,7 @@ musescore-mcp doctor
 ```
 
 If you used `--plugin-dir` during installation, pass the same argument to
-doctor. It should report 23 MCP tools, the matching installed plugin
+doctor. It should report 24 MCP tools, the matching installed plugin
 version and a reachable live plugin. An unreachable plugin is informational
 and does not cause a nonzero exit status; the live-plugin line must confirm
 connectivity before proceeding.

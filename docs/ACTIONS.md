@@ -77,7 +77,7 @@ Conventions:
 
 | Action | Params | Notes |
 |---|---|---|
-| `getVoices` | Optional `staff` OR `startStaff`/`endStaff` (inclusive); `startTick`/`endTick` OR `measure` (1-based); `perMeasure` (bool) | Census per staff/voice: `hasContent`, `elementCount`, `firstMeasure`, `lastMeasure`. Tick interval is start-inclusive/end-exclusive. `staff` selects one staff; conflicting ranges are rejected. `perMeasure: true` adds `voices[].measures` with measure number, `hasContent` and `elementCount`, including empty measures in the range. Voice visibility is not exposed as a readable flag and is omitted. |
+| `getVoices` | Optional `staff` OR `startStaff`/`endStaff` (inclusive); `startTick`/`endTick` OR `measure` (1-based); `perMeasure` (bool) | Full-range census per staff/voice: `hasContent`, `elementCount`, `firstMeasure`, `lastMeasure`, `pitchedEventCount`, individual `noteCount`, `restCount`, `maxChordNotes`, `divisiEventCount`, `divisiMeasures` (1-based), and `lyricCount`. A chord is one pitched event with multiple notes. Empty/rest-only voices have `maxChordNotes: 0`. Counts cover every event in the requested range, not a sample. Tick interval is start-inclusive/end-exclusive. `staff` selects one staff; conflicting ranges are rejected. `perMeasure: true` adds `voices[].measures` with measure number, `hasContent`, `elementCount` and the pitch/note/rest/divisi/lyric statistics (except the redundant measure list), including empty measures in the range. Voice visibility is not exposed as a readable flag and is omitted. |
 | `swapVoices` | `voice1`, `voice2` (required, 0-3, different); range optional: `measure` (1-based) OR `startTick`+`endTick`; `startStaff` (opt), `endStaff` (opt, exclusive) | Exchanges the content of the two voices (MuseScore's Tools > Voices > Exchange). Default range = the current selection. The range must start/end on whole-measure boundaries: MuseScore exchanges whole measures even for a partial selection, so partial ranges are rejected. Failed command candidates roll back before retrying; verification compares all requested staves and voices. The working code is cached and reported as `swappedVia`. Identical content returns `unchanged: true` without an edit. Inside run_qml only one candidate is attempted, because native transactions have no savepoints. |
 | `setVoiceVisibility` | `staff`, `voice` (0-3), `visible` (bool) | Native linked-part voice filtering only. Main scores are unsupported; MuseScore may also reject hiding the last enabled voice. A native `false` is returned as an error and rolled back, never reported as success. This does not hide individual notes as a substitute. |
 
@@ -88,6 +88,40 @@ Voice notes:
   current voice (from the last voice-setting action, initially 0) is used.
 - `getScore`/`getScoreSummary` walk **all four voices** of every staff;
   every element carries `voice` and `staffIdx`.
+
+## Vocal copy coverage verification
+
+Named tool: `verify_vocal_copies(mappings, start_tick?, end_tick?, max_issues=20)`.
+Wire action: `verifyVocalCopies` with `mappings: [{srcStaff, srcVoice, dstStaves}]`,
+optional `startTick`/`endTick` and `maxIssues` (1–100). The named tool mapping
+keys are `src_staff`, `src_voice`, `dst_staves`. Limits: 1–64 mappings and
+1–64 destinations per mapping. Source voice pairs and destination staves must
+be unique; source staves cannot be destinations. All indices are current,
+0-based values resolved after insertions/reordering.
+
+This read-only check compares note onsets in the start-inclusive/end-exclusive
+range (default entire score). Every note of a declared source voice must appear
+in the union of its copy staves' voice 0, with exact tick, duration, pitch, tonal
+pitch class and tie-back/tie-forward flags. Duplicated unisons are allowed.
+Targets must be monophonic, with voices 1–3 entirely empty, including rests.
+No native edit transaction is opened and selection/playback remain unchanged.
+A voice scan is bounded to 100000 segments.
+
+The result has `success`, `startTick`, `endTick`, per-mapping summaries,
+`missingNoteCount`, `unexpectedNoteCount`, total `issueCount`, bounded `issues`
+and `issuesTruncated`. Each summary includes source/target note counts,
+`nonMonophonicEventCount`, `secondaryElementCount` and `passed`. Missing notes
+are `missingSourceNote`; altered/extra notes are `unexpectedOrChangedNote`.
+Polyphonic copies and nonempty secondary voices are also issues. Failed
+verification sets MCP `isError: true` while preserving the report.
+An empty declared source voice produces `emptySourceVoice`, not a vacuous pass.
+
+This is scoped coverage, not an immutable baseline: only explicitly mapped
+source voices are checked, and they must still contain the original music.
+It does not check lyrics (which can intentionally be shared/anglified), keys,
+original-before/after equivalence, or sound/Mixer settings. Use the complete
+`getVoices` census to include every pitched source voice and inspect every
+`divisiMeasures` entry. Do not drop a chord tone merely to reduce target count.
 
 ## Chord symbols (Harmony)
 
@@ -304,8 +338,9 @@ assignments are NOT stored in the `.mscx` channels but in
 backup `.bak` written next to the score) - run it with MuseScore
 closed. Verified on 4.7.5 with the Cantai Ottetto choirs: Altos
 50353, Tenors 50354, Basses 50355 read straight from a saved score;
-Sopranos UID assigned as 50352 (unverified - confirm audibly after
-the first use and adjust with `--sopranos-uid` if wrong). Caveat:
+Sopranos UID 50352 was also confirmed against the installed instrument
+registry. Confirm availability and audible playback on the target installation;
+`--sopranos-uid` can override it if the installed package differs. Caveat:
 whether the Mixer UI redraws these
 values live has not been verified (the track-name path needs a
 save/reopen); the values persist in the score either way.
@@ -337,13 +372,10 @@ does not reliably reload changed QML.
 
 ## Verification scope
 
-The Cantai workflow's `extractVoice` and `copyLyrics` actions were exercised
-through the live MCP on `Advent` on 2026-11-27, alongside native whole-staff
-copy, voice exchange, visibility and playback flags. All eight divisi
-copies were verified; original notes/lyrics were unchanged. No `run_qml`
-was used for the final workflow. Cantai sound presets and audible playback
-require separate verification after the offline sound-assignment stage.
-
+Native verification covers copying, extraction, lyrics, visibility and playback
+flags. This is coverage evidence, not a plan for a new score: determine each
+target and its musical content from the current document. Cantai sounds and
+audible pronunciation require separate checks after offline assignment.
 
 The staff/lyrics/layout-break/instrument-change actions added after 1.0.1
 (`insertStaff`, `moveStaves`, `setStaffVisible`, `copyRange`, `getLyrics`,

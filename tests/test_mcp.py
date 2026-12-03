@@ -93,7 +93,7 @@ class MCPBridgeTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_schema_matches_plugin_and_documents_are_readable(self):
         tools = (await self.session.list_tools()).tools
-        self.assertEqual(len(tools), 23)
+        self.assertEqual(len(tools), 24)
         schema = next(t.inputSchema for t in tools if t.name == "processSequence")
         names = set(schema["$defs"]["SequenceStep"]["properties"]["action"]["enum"])
         self.assertLess(len(json.dumps(schema)), 2000)
@@ -127,6 +127,64 @@ class MCPBridgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result[0]["staves"][0]["staff"], 1)
         self.assertEqual(result[0]["staves"][0]["voices"][0]["elementCount"], 1)
         self.assertEqual(result[1]["results"], ["pong"])
+
+    async def test_voice_overview_exposes_divisi_and_lyric_counts_without_sampling(self):
+        before = (await self.call("get_score"))["result"]["analysis"]
+        result = await self.call("get_voices", {"staff": 0, "per_measure": True})
+        voices = result["result"]["results"][0]["staves"][0]["voices"]
+        self.assertEqual(voices[1]["maxChordNotes"], 2)
+        self.assertEqual(voices[1]["divisiMeasures"], [2])
+        self.assertEqual(voices[1]["divisiEventCount"], 1)
+        self.assertEqual(voices[1]["noteCount"], 4)
+        self.assertEqual(voices[1]["pitchedEventCount"], 3)
+        self.assertEqual(voices[1]["restCount"], 1)
+        self.assertEqual(voices[0]["lyricCount"], 1)
+        self.assertEqual(voices[1]["measures"][1]["noteCount"], 2)
+        self.assertEqual((await self.call("get_score"))["result"]["analysis"], before)
+
+    async def test_copy_verifier_fails_on_lost_divisi_and_accepts_repaired_split(self):
+        before = (await self.call("get_score"))["result"]["analysis"]
+        for staff in [2, 3]:
+            await self.call("insert_staff", {"instrument_id": "alto"})
+            self.assertEqual((await self.call("get_score_metadata"))["result"]["metadata"]["numStaves"], staff + 1)
+            await self.call("copy_range", {"src_staff": 0, "dst_staff": staff, "start_tick": 0, "end_tick": 5760})
+            await self.call("swap_voices", {"staff": staff, "voice1": 0, "voice2": 1,
+                                           "start_tick": 0, "end_tick": 5760})
+            await self.call("extract_voice", {"staff": staff, "chord_note": 1})
+        args = {"mappings": [{"src_staff": 0, "src_voice": 1, "dst_staves": [2, 3]}]}
+        failed = (await self.call("verify_vocal_copies", args, expect_error=True))["result"]["results"][0]
+        self.assertEqual(failed["missingNoteCount"], 1)
+        self.assertEqual(failed["issues"][0]["kind"], "missingSourceNote")
+        self.assertEqual(failed["issues"][0]["note"]["pitch"], 64)
+        # Repair one target to carry the lower chord tone instead of a duplicate upper tone.
+        await self.call("copy_range", {"src_staff": 0, "dst_staff": 3, "start_tick": 0, "end_tick": 5760})
+        await self.call("swap_voices", {"staff": 3, "voice1": 0, "voice2": 1,
+                                       "start_tick": 0, "end_tick": 5760})
+        await self.call("extract_voice", {"staff": 3, "chord_note": 0})
+        after = (await self.call("get_score"))["result"]["analysis"]
+        passed = (await self.call("verify_vocal_copies", args))["result"]["results"][0]
+        self.assertTrue(passed["success"])
+        self.assertEqual(passed["mappings"][0]["sourceNoteCount"], 4)
+        self.assertEqual(passed["mappings"][0]["targetNoteCount"], 6)
+        self.assertEqual(passed["missingNoteCount"], 0)
+        self.assertEqual((await self.call("get_score"))["result"]["analysis"], after)
+        for old, new in zip(before["measures"], after["measures"]):
+            for staff in [0, 1]:
+                self.assertEqual(old["elements"][f"staff{staff}"], new["elements"][f"staff{staff}"])
+
+    async def test_documentation_oversized_page_can_be_retried_at_published_limit(self):
+        tools = (await self.session.list_tools()).tools
+        schema = next(t.inputSchema for t in tools if t.name == "read_documentation")
+        self.assertEqual(schema["properties"]["limit"]["maximum"], 200)
+        self.assertIn("retry with 200", schema["properties"]["limit"]["description"])
+        rejected = await self.session.call_tool("read_documentation", {"topic": "cantai", "limit": 250})
+        self.assertTrue(rejected.isError)
+        retry = await self.call("read_documentation", {"topic": "cantai", "limit": 200})
+        self.assertTrue(retry["text"])
+        if retry["next_offset"] is not None:
+            following = await self.call("read_documentation", {
+                "topic": "cantai", "offset": retry["next_offset"], "limit": 200})
+            self.assertTrue(following["text"])
 
     async def test_voice_navigation_and_chord_write_via_mcp(self):
         reply = await self.sequence(
@@ -239,9 +297,28 @@ class MCPBridgeTests(unittest.IsolatedAsyncioTestCase):
         text = "\n".join(pages)
         self.assertGreater(len(pages), 1)
         self.assertTrue(text.startswith("## Recipe:"))
-        for term in ["run_qml", "copyKeySignatures", "clearVoice", "name-choir-parts", "set-mixer-sound"]:
+        for term in ["run_qml", "copy_key_signatures", "clear_voice", "name-choir-parts", "set-mixer-sound"]:
             self.assertIn(term, text)
-        self.assertIn("not\nrequired", text)
+        self.assertIn("not required for this workflow", text)
+
+    async def test_all_served_documentation_excludes_score_specific_regression_answers(self):
+        texts = []
+        for topic in ["overview", "cantai", "actions", "run_qml"]:
+            offset = 0
+            while offset is not None:
+                page = await self.call("read_documentation", {"topic": topic, "offset": offset, "limit": 200})
+                texts.append(page["text"])
+                offset = page["next_offset"]
+        for resource in (await self.session.list_resources()).resources:
+            doc = await self.session.read_resource(resource.uri)
+            texts.extend(c.text for c in doc.contents)
+        for text in texts:
+            self.assertNotRegex(text, r"(?i)\badvent\b|Otto Olsson|195840|146/146|161/161|31[-–]36")
+        overview = await self.call("read_documentation", {"topic": "overview"})
+        self.assertIn("installed MCP", overview["text"])
+        recipe = await self.call("read_documentation", {"topic": "cantai", "limit": 200})
+        self.assertIn("currently open score", recipe["text"])
+        self.assertIn("Do not call `writeScore", recipe["text"])
 
     async def test_named_tools_complete_vocal_copy_workflow_without_eval(self):
         before = (await self.call("get_score"))["result"]["analysis"]
@@ -343,6 +420,7 @@ class MCPBridgeTests(unittest.IsolatedAsyncioTestCase):
             "getScore": {}, "getScoreMetadata": {}, "getCursorInfo": {},
             "getScoreRange": {"staff": 0, "startMeasure": 1, "endMeasure": 2},
             "getVoices": {"staff": 1}, "getHarmonies": {}, "getMixerInfo": {},
+            "verifyVocalCopies": {"mappings": [{"srcStaff": 0, "srcVoice": 0, "dstStaves": [1]}]},
             "ping": {}, "syncStateToSelection": {},
             "goToBeginningOfScore": {}, "goToMeasure": {"measure": 2, "voice": 1},
             "selectCurrentMeasure": {}, "nextElement": {}, "prevElement": {},

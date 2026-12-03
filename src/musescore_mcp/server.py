@@ -362,6 +362,24 @@ class getVoicesAction(TypedDict):
     params: getVoicesParams
 
 
+class vocalCopyMapping(TypedDict):
+    srcStaff: int
+    srcVoice: int
+    dstStaves: List[int]
+
+
+class verifyVocalCopiesParams(TypedDict):
+    mappings: List[vocalCopyMapping]
+    startTick: NotRequired[int]
+    endTick: NotRequired[int]
+    maxIssues: NotRequired[int]
+
+
+class verifyVocalCopiesAction(TypedDict):
+    action: Literal["verifyVocalCopies"]
+    params: verifyVocalCopiesParams
+
+
 class swapVoicesParams(TypedDict):
     voice1: int
     voice2: int
@@ -669,7 +687,7 @@ ActionSequence = List[
     | nextStaffAction | prevStaffAction | selectCurrentMeasureAction
     | selectCustomRangeAction | addNoteAction | addRestAction | addTupletAction
     | insertMeasureAction | appendMeasureAction | deleteSelectionAction
-    | undoAction | setTimeSignatureAction | setTempoAction | getVoicesAction
+    | undoAction | setTimeSignatureAction | setTempoAction | getVoicesAction | verifyVocalCopiesAction
     | swapVoicesAction | setVoiceVisibilityAction | setStaffMuteAction
     | getHarmoniesAction | setHarmonyAction | getMixerInfoAction
     | setChannelPropertiesAction | setVoicePlaybackAction | addInstrumentAction
@@ -742,6 +760,18 @@ class MuseScoreMCP:
 
     def __init__(self, app_name: str = "MuseScore Assistant"):
         self.mcp = FastMCP(app_name, instructions=(
+            "For score inspection/editing, use the installed MCP tools and read_documentation "
+            "as the authoritative interface. Read musical content through MCP. Do not inspect "
+            "development checkouts, local source code, handoffs, regression histories or prior "
+            "output files for a task-specific answer. Use shell/file access only for the "
+            "documented offline CLI stages; source inspection belongs to explicitly requested "
+            "MCP development/debugging. Derive source staves, target count, voice assignments, "
+            "lyric sources and tick ranges from the current score, never from a previous example. "
+            "Read get_voices across the entire source range: maxChordNotes and divisiMeasures "
+            "reveal rare chordal passages. Preserve ALL source tones unless the user explicitly "
+            "requests a reduction. Before hiding/finalizing copies call verify_vocal_copies "
+            "for every pitched source voice; fix missing notes rather than accepting a smaller "
+            "target count. read_documentation limit is 1-200; retry with 200 after an oversized request. "
             "Read read_documentation(topic='cantai') before creating Cantai vocal copies. "
             "Prefer the named editing tools; processSequence is an advanced batch interface. "
             "Named tool staff/voice indices are 0-based (legacy setVoicePlayback uses 1-4). "

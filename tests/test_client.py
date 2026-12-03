@@ -5,6 +5,7 @@ import unittest
 
 import websockets
 
+from musescore_mcp import __version__
 from musescore_mcp.server import MuseScoreClient
 
 
@@ -29,7 +30,7 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
                         await asyncio.sleep(.005)
                     data = "x" * 1_200_000 if action == "large" else action
                     await ws.send(json.dumps({"status": "success", "result": "pong" if action == "ping" else data,
-                                              "pluginVersion": getattr(self, "plugin_version", "1.1.0")}))
+                                              "pluginVersion": getattr(self, "plugin_version", __version__)}))
             except websockets.ConnectionClosed:
                 pass
 
@@ -98,17 +99,17 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_version_mismatch_rejects_edit_before_dispatch(self):
         self.plugin_version = "1.0.2"
-        reply = await self.client.send_command("edit", required_plugin_version="1.1.0")
+        reply = await self.client.send_command("edit", required_plugin_version=__version__)
         self.assertFalse(reply["dispatched"])
         self.assertEqual(reply["completedCount"], 0)
         self.assertEqual(self.received, ["ping"])
 
     async def test_version_is_verified_again_after_reconnect(self):
-        await self.client.send_command("edit", required_plugin_version="1.1.0")
-        await self.client.send_command("again", required_plugin_version="1.1.0")
+        await self.client.send_command("edit", required_plugin_version=__version__)
+        await self.client.send_command("again", required_plugin_version=__version__)
         self.assertEqual(self.received, ["ping", "edit", "again"])
         await self.client.close()
         self.plugin_version = "1.0.2"
-        reply = await self.client.send_command("edit", required_plugin_version="1.1.0")
+        reply = await self.client.send_command("edit", required_plugin_version=__version__)
         self.assertFalse(reply["dispatched"])
         self.assertEqual(self.received, ["ping", "edit", "again", "ping"])

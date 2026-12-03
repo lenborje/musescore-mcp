@@ -4,7 +4,7 @@ All edits use the existing plugin dispatcher and its native verification. No
 score state or musical decisions are duplicated in this Python layer.
 """
 
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, TypedDict
 
 from mcp.types import CallToolResult, ToolAnnotations
 from pydantic import Field
@@ -16,6 +16,15 @@ Voice = Annotated[int, Field(ge=0, le=3, description="0-based voice, 0–3 (GUI 
 Tick = Annotated[int, Field(ge=0, description="Absolute tick, 480 ticks per quarter note. Range ends are exclusive.")]
 ReplacementRule = Annotated[list[str], Field(min_length=2, max_length=2,
                                            description="Exactly two strings: search text and replacement text.")]
+
+
+class VocalCopyMapping(TypedDict):
+    src_staff: Staff
+    src_voice: Voice
+    dst_staves: Annotated[list[Staff], Field(min_length=1, max_length=64,
+        description="Distinct copy staff indices, normalized into voice 0. Never originals.")]
+
+
 READ = ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=False)
 EDIT = ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=False)
 
@@ -29,16 +38,24 @@ def register_agent_tools(mcp, send) -> None:
     async def read_documentation(
         topic: Literal["overview", "cantai", "actions", "run_qml"] = "overview",
         offset: Annotated[int, Field(ge=0)] = 0,
-        limit: Annotated[int, Field(ge=1, le=200)] = 100,
+        limit: Annotated[int, Field(ge=1, le=200,
+            description="Lines per page: 1-200. Larger values are rejected; retry with 200 and follow next_offset.")] = 100,
     ) -> dict[str, Any]:
         """Read bundled agent guidance without resource support or a MuseScore connection.
 
         Start with topic='cantai' for vocal-copy preparation. Follow next_offset
-        until null BEFORE editing. Offsets count lines within the chosen topic.
+        until null BEFORE editing. limit is 1-200 lines (default 100); if a
+        larger request is rejected retry with limit=200. Offsets count lines.
         """
         if topic == "overview":
             text = (
                 "Use get_score_metadata, get_voices and get_lyrics to inspect before editing.\n"
+                "For score work use this installed MCP, not source checkouts, handoffs or previous run reports.\n"
+                "Read musical content through MCP; file access is only for documented offline CLI steps.\n"
+                "Derive target count, voices, divisi, lyric sources and ranges from the current score.\n"
+                "get_voices scans the whole requested range: inspect maxChordNotes and divisiMeasures.\n"
+                "Preserve all source tones; verify_vocal_copies detects losses after splitting.\n"
+                "read_documentation limit is 1-200 lines; retry with 200 after an oversized request.\n"
                 "Cantai: read_documentation(topic='cantai') through all pages before editing.\n"
                 "Prefer named tools. Advanced batches: get_action_schema then processSequence.\n"
                 "Staff/voice indices are 0-based; ticks are 480 per quarter; range ends exclusive.\n"
@@ -76,12 +93,43 @@ def register_agent_tools(mcp, send) -> None:
     @mcp.tool(annotations=READ)
     async def get_voices(staff: Staff | None = None, per_measure: bool = False,
                          start_tick: Tick | None = None, end_tick: Tick | None = None) -> CallToolResult:
-        """Count notes AND rests per voice. Omit staff for all staves; per_measure gives a census per measure.
+        """Scan EVERY event in the requested range, including rare chordal/divisi measures.
 
-        hasContent includes rests and does not establish whether singers are in unison.
+        Returns pitchedEventCount, noteCount, restCount, maxChordNotes,
+        divisiEventCount, divisiMeasures and lyricCount for each voice.
+        Omit tick limits to scan the entire score. maxChordNotes>1 means
+        simultaneous tones exist even if most events are monophonic: inspect
+        ALL divisiMeasures before deciding the target count. Start without
+        per_measure for a compact whole-range census; enable it only for focused
+        diagnosis to add per-measure counts. hasContent includes rests; use pitchedEventCount
+        for musical content. Singer assignment may still need user clarification.
         """
         return await action("getVoices", staff=staff, perMeasure=per_measure,
                             startTick=start_tick, endTick=end_tick)
+
+    @mcp.tool(annotations=READ)
+    async def verify_vocal_copies(
+        mappings: Annotated[list[VocalCopyMapping], Field(min_length=1, max_length=64)],
+        start_tick: Tick | None = None,
+        end_tick: Tick | None = None,
+        max_issues: Annotated[int, Field(ge=1, le=100)] = 20,
+    ) -> CallToolResult:
+        """Read-only loss check: each original voice versus the UNION of its monophonic copies.
+
+        Declare EVERY pitched source voice identified by get_voices and its
+        dst_staves (current indices after insertion). Copies must use voice 0
+        with voices 1-3 empty. Duplicated unisons are allowed; all source notes
+        must be represented with exact onset, duration, pitch, spelling and ties.
+        Missing/changed/extra tones and polyphonic targets set MCP isError with
+        counts and bounded issues. Inspect and repair before hiding/finalizing.
+        Omit tick limits for a whole-score check. Ranges check note onsets in
+        [start_tick,end_tick). Only declared sources are checked; they must remain
+        intact. This is not a source-before/after, lyric, key or audio check.
+        """
+        wire = [{"srcStaff": m["src_staff"], "srcVoice": m["src_voice"],
+                 "dstStaves": m["dst_staves"]} for m in mappings]
+        return await action("verifyVocalCopies", mappings=wire,
+                            startTick=start_tick, endTick=end_tick, maxIssues=max_issues)
 
     @mcp.tool(annotations=READ)
     async def get_lyrics(staff: Staff | None = None, start_tick: Tick | None = None,

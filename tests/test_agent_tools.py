@@ -5,9 +5,18 @@ import unittest
 from unittest.mock import AsyncMock
 
 from musescore_mcp.server import MuseScoreMCP
+from musescore_mcp import assets
 
 
 class AgentInterfaceTests(unittest.IsolatedAsyncioTestCase):
+    async def test_regression_history_cannot_be_requested_as_bundled_documentation(self):
+        for name in ["ADVENT-CANTAI.md", "../dev/regressions/ADVENT-CANTAI.md"]:
+            with self.assertRaises(ValueError):
+                assets.read_doc(name)
+        server = MuseScoreMCP()
+        self.assertIn("Do not inspect", server.mcp.instructions)
+        self.assertIn("explicitly requested", server.mcp.instructions)
+
     async def test_documentation_and_action_discovery_need_no_plugin_connection(self):
         server = MuseScoreMCP()
         server.client.send_command = AsyncMock(side_effect=AssertionError("Must stay offline"))
